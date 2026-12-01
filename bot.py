@@ -5,6 +5,7 @@ from datetime import timedelta
 import io
 import logging
 import os
+import re
 from pathlib import Path
 import sys
 
@@ -1087,6 +1088,18 @@ AUDIT_CHANNEL = 1575689116136513646
 audit_log = logging.getLogger("evoke.audit")
 
 
+def audit_display_text(guild, text):
+    def member_link(match):
+        member_id = int(match.group(1))
+        user = guild.get_member(member_id) or client.get_user(member_id)
+        name = user.name if user else str(member_id)
+        label = discord.utils.escape_markdown(name).replace("[", r"\[").replace("]", r"\]")
+        return f"[@{label}](https://discord.com/users/{member_id})"
+
+    text = re.sub(r"<@!?(\d+)>", member_link, text)
+    return discord.utils.escape_mentions(text)
+
+
 async def audit_event(guild_id, title, details):
     if guild_id != GUILD_ID:
         return
@@ -1096,10 +1109,10 @@ async def audit_event(guild_id, title, details):
     if channel.permissions_for(channel.guild.default_role).view_channel:
         return
     view = ui.LayoutView(timeout=None)
-    view.add_item(ui.Container(ui.TextDisplay(f"## {title}"), ui.TextDisplay(details[:3700]),
+    view.add_item(ui.Container(ui.TextDisplay(f"## {title}"), ui.TextDisplay(audit_display_text(channel.guild, details)[:3700]),
                                ui.TextDisplay(f"-# <t:{int(discord.utils.utcnow().timestamp())}:F>")))
     try:
-        await channel.send(view=view, allowed_mentions=discord.AllowedMentions.none())
+        await channel.send(view=view, allowed_mentions=discord.AllowedMentions.none(), silent=True)
     except discord.HTTPException:
         audit_log.exception("Could not deliver %s to audit channel", title)
 
