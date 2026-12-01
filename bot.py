@@ -1046,8 +1046,7 @@ async def assign_join_role(member):
 
 
 async def on_member_join(member):
-    await audit_event(member.guild.id, "Member joined", f"<@{member.id}> · `{member.id}`",
-                      member_id=member.id if not member.bot else None)
+    await audit_event(member.guild.id, "Member joined", f"<@{member.id}> · `{member.id}`")
     if member.guild.id == GUILD_ID:
         if member.guild.get_role(JOIN_ROLE):
             await assign_join_role(member)
@@ -1088,7 +1087,7 @@ AUDIT_CHANNEL = 1575689116136513646
 audit_log = logging.getLogger("evoke.audit")
 
 
-async def audit_event(guild_id, title, details, *, member_id=None):
+async def audit_event(guild_id, title, details):
     if guild_id != GUILD_ID:
         return
     channel = client.get_channel(AUDIT_CHANNEL)
@@ -1100,11 +1099,7 @@ async def audit_event(guild_id, title, details, *, member_id=None):
     view.add_item(ui.Container(ui.TextDisplay(f"## {title}"), ui.TextDisplay(details[:3700]),
                                ui.TextDisplay(f"-# <t:{int(discord.utils.utcnow().timestamp())}:F>")))
     try:
-        mentions = discord.AllowedMentions(
-            users=[discord.Object(id=member_id)] if member_id else False,
-            roles=False, everyone=False, replied_user=False,
-        )
-        await channel.send(view=view, allowed_mentions=mentions)
+        await channel.send(view=view, allowed_mentions=discord.AllowedMentions.none())
     except discord.HTTPException:
         audit_log.exception("Could not deliver %s to audit channel", title)
 
@@ -1126,7 +1121,7 @@ async def audit_message(message):
     if message.guild and message.guild.id == GUILD_ID and not message.author.bot and message.channel.id != AUDIT_CHANNEL:
         await audit_event(message.guild.id, "Message sent",
                           f"<@{message.author.id}> in {message.channel.mention}\n"
-                          f"[Open message]({message.jump_url})\n{audit_content(message)}", member_id=message.author.id)
+                          f"[Open message]({message.jump_url})\n{audit_content(message)}")
 
 
 async def on_raw_message_delete(event):
@@ -1138,7 +1133,7 @@ async def on_raw_message_delete(event):
     details = f"Channel <#{event.channel_id}> · Message `{event.message_id}`"
     if msg:
         details += f"\nAuthor <@{msg.author.id}>\n{audit_content(msg)}"
-    await audit_event(event.guild_id, "Message deleted", details, member_id=msg.author.id if msg else None)
+    await audit_event(event.guild_id, "Message deleted", details)
 
 
 async def on_raw_bulk_message_delete(event):
@@ -1164,7 +1159,7 @@ async def on_raw_message_edit(event):
     member_id = before.author.id if before else int(author["id"]) if author.get("id") else None
     if member_id and not before:
         details += f"\nAuthor <@{member_id}>"
-    await audit_event(event.guild_id, "Message edited", details, member_id=member_id)
+    await audit_event(event.guild_id, "Message edited", details)
 
 
 async def on_member_remove(member):
@@ -1186,8 +1181,7 @@ async def on_member_update(before, after):
     if before.timed_out_until != after.timed_out_until:
         changes.append("Timeout updated." if after.timed_out_until else "Timeout removed.")
     if changes:
-        await audit_event(after.guild.id, "Member updated", f"<@{after.id}>\n" + "\n".join(changes),
-                          member_id=after.id if not after.bot else None)
+        await audit_event(after.guild.id, "Member updated", f"<@{after.id}>\n" + "\n".join(changes))
 
 
 def audit_change_value(value):
@@ -1252,8 +1246,7 @@ async def on_audit_log_entry_create(entry):
     if count is not None:
         details.append(f"**Count:** {count}")
     details.append(f"-# Audit entry `{entry.id}`")
-    await audit_event(entry.guild.id, f"Audit · {title}", "\n".join(details),
-                      member_id=actor_id if actor_id != client.user.id else None)
+    await audit_event(entry.guild.id, f"Audit · {title}", "\n".join(details))
 
 
 async def on_guild_role_create(role):
@@ -1299,8 +1292,7 @@ async def audit_voice(member, before, after):
         if getattr(before, field) != getattr(after, field):
             changes.append(f"{label} {'on' if getattr(after, field) else 'off'}")
     if changes:
-        await audit_event(member.guild.id, "Voice activity", f"<@{member.id}>\n" + "\n".join(changes),
-                          member_id=member.id if not member.bot else None)
+        await audit_event(member.guild.id, "Voice activity", f"<@{member.id}>\n" + "\n".join(changes))
 
 
 async def membercount(interaction: discord.Interaction):
