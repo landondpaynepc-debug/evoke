@@ -967,6 +967,9 @@ async def on_ready():
                        audit_channel.permissions_for(audit_channel.guild.me).send_messages)
     else:
         audit_log.warning("Audit channel %s unavailable", AUDIT_CHANNEL)
+    guild = client.get_guild(GUILD_ID)
+    if guild and guild.me:
+        audit_log.info("Discord audit-log permission=%s", guild.me.guild_permissions.view_audit_log)
     log.info("Connected as %s", client.user)
 
 
@@ -1187,6 +1190,72 @@ async def on_member_update(before, after):
                           member_id=after.id if not after.bot else None)
 
 
+def audit_change_value(value):
+    if value is None:
+        return "None"
+    if isinstance(value, (list, tuple)):
+        if len(value) > 8:
+            return ", ".join(audit_change_value(item) for item in value[:8]) + f" (+{len(value) - 8} more)"
+        return ", ".join(audit_change_value(item) for item in value) or "None"
+    identifier = getattr(value, "id", None)
+    if identifier:
+        return f"`{identifier}`"
+    raw = getattr(value, "value", value)
+    return discord.utils.escape_markdown(str(raw)[:150])
+
+
+async def on_audit_log_entry_create(entry):
+    if entry.guild.id != GUILD_ID:
+        return
+    action = entry.action.name
+    before, after = dict(entry.before), dict(entry.after)
+    target = entry.target
+    actor_id = entry.user_id
+    title = action.replace("_", " ").title()
+    if (isinstance(target, discord.CategoryChannel)
+            or any(fields.get("type") == discord.ChannelType.category for fields in (before, after))):
+        if action.startswith("channel_"):
+            title = title.replace("Channel", "Category", 1)
+
+    details = [f"**Actor:** <@{actor_id}>" if actor_id else "**Actor:** Unavailable"]
+    target_id = getattr(target, "id", None)
+    if target_id:
+        if action == "member_role_update" or action in ("member_update", "kick", "ban", "unban", "bot_add"):
+            details.append(f"**Member:** <@{target_id}> (`{target_id}`)")
+        else:
+            details.append(f"**Target ID:** `{target_id}`")
+
+    if "roles" in before or "roles" in after:
+        for fields, label in ((before, "Roles removed"), (after, "Roles added")):
+            roles = fields.get("roles")
+            if roles:
+                mentions = ", ".join(f"<@&{role.id}>" for role in roles[:25])
+                details.append(f"**{label}:** {mentions}" + (f" (+{len(roles) - 25} more)" if len(roles) > 25 else ""))
+
+    fields_to_log = {
+        "name": "Name", "nick": "Nickname", "type": "Type", "position": "Position",
+        "category": "Category", "parent_id": "Parent category ID", "permissions": "Permission bits",
+        "overwrites": "Permission overwrites", "allow": "Allowed permission bits",
+        "deny": "Denied permission bits", "timed_out_until": "Timeout until",
+        "communication_disabled_until": "Timeout until", "mute": "Server mute", "deaf": "Server deafen",
+        "slowmode_delay": "Slowmode (seconds)", "nsfw": "Age restricted", "hoist": "Displayed separately",
+        "mentionable": "Mentionable", "color": "Color", "archived": "Archived", "locked": "Locked",
+        "user_limit": "Voice user limit", "bitrate": "Bitrate",
+    }
+    for key, label in fields_to_log.items():
+        if key in before or key in after:
+            details.append(f"**{label}:** {audit_change_value(before.get(key))} → {audit_change_value(after.get(key))}")
+    extra_channel = getattr(entry.extra, "channel", None)
+    if extra_channel:
+        details.append(f"**Channel:** <#{extra_channel.id}>")
+    count = getattr(entry.extra, "count", None)
+    if count is not None:
+        details.append(f"**Count:** {count}")
+    details.append(f"-# Audit entry `{entry.id}`")
+    await audit_event(entry.guild.id, f"Audit · {title}", "\n".join(details),
+                      member_id=actor_id if actor_id != client.user.id else None)
+
+
 async def on_guild_role_create(role):
     await audit_event(role.guild.id, "Role created", f"{role.mention} · `{role.id}`")
 
@@ -1301,7 +1370,8 @@ async def main():
                   on_raw_message_edit, on_raw_message_delete, on_raw_bulk_message_delete,
                   on_member_remove, on_member_update, on_member_ban, on_member_unban,
                   on_guild_role_create, on_guild_role_delete, on_guild_role_update,
-                  on_guild_channel_create, on_guild_channel_delete, on_guild_channel_update):
+                  on_guild_channel_create, on_guild_channel_delete, on_guild_channel_update,
+                  on_audit_log_entry_create):
         client.event(event)
     app = web.Application()
     app.router.add_get("/", health)
