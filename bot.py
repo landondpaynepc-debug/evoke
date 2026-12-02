@@ -3,7 +3,8 @@ import asyncio
 from collections import deque
 from time import monotonic
 import hashlib
-from datetime import timedelta
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 import io
 import logging
 import os
@@ -38,7 +39,19 @@ TRANSCRIPTS_CHANNEL = 1577507696222146620
 JOIN_ROLE = 1577507620233674792
 SUPPORT = "support"
 REQUIREMENTS = "requirements"
-BANNER = ROOT / "banner.png"
+CENTRAL_TIME = ZoneInfo("America/Chicago")
+
+
+def scheduled_banner(day):
+    special_days = {(1, 1): "new-year.png", (7, 4): "fourth-of-july.png"}
+    special_months = {10: "halloween.png", 11: "thanksgiving.png", 12: "christmas.jpg"}
+    name = special_days.get((day.month, day.day)) or special_months.get(day.month)
+    return ROOT / "banners" / name if name else ROOT / "banner.png"
+
+
+active_banner = scheduled_banner(datetime.now(CENTRAL_TIME).date())
+profile_banner = None
+refreshed_banner_panels = set()
 TICKET_BUTTONS = "evoke-ticket:v2:"
 PREFIX = f"evoke:{GUILD_ID}:"
 log = logging.getLogger("evoke")
@@ -54,7 +67,7 @@ def button(label, action, style=discord.ButtonStyle.secondary):
 
 def panel(*items):
     gallery = ui.MediaGallery(discord.MediaGalleryItem(
-        media="attachment://banner.png", description="Evoke Esports banner"))
+        media=f"attachment://{active_banner.name}", description="Evoke Esports banner"))
     view = ui.LayoutView(timeout=None)
     view.add_item(ui.Container(gallery, *(ui.TextDisplay(item) if isinstance(item, str)
                                          else item for item in items)))
@@ -575,7 +588,7 @@ def ticket_data(channel):
 
 
 def upload():
-    return discord.File(BANNER, filename="banner.png")
+    return discord.File(active_banner, filename=active_banner.name)
 
 
 async def open_ticket(i, key=None):
@@ -917,7 +930,54 @@ async def on_disconnect():
     activity_stats.voice_reset()
 
 
+@tasks.loop(minutes=1)
+async def rotate_banners():
+    global active_banner, profile_banner
+    await client.wait_until_ready()
+    guild = client.get_guild(GUILD_ID)
+    if guild is None:
+        return
+    async with publish_lock:
+        selected = scheduled_banner(datetime.now(CENTRAL_TIME).date())
+        if selected != active_banner:
+            active_banner = selected
+            refreshed_banner_panels.clear()
+
+        if profile_banner != selected:
+            try:
+                await client.user.edit(banner=selected.read_bytes())
+            except (discord.HTTPException, OSError):
+                log.exception("Could not apply Evoke profile banner %s", selected.name)
+            else:
+                profile_banner = selected
+                log.info("Evoke profile banner ready %s", selected.name)
+
+        destinations = {
+            GUIDELINES: RULES_CHANNEL, SOCIALS: SOCIALS_CHANNEL, SUPPORT: SUPPORT_PANEL_CHANNEL,
+            CAREERS: CAREERS_PANEL_CHANNEL, REQUIREMENTS: REQUIREMENTS_PANEL_CHANNEL,
+            "partners": PARTNER_CHANNEL, "voice": VOICE_PANEL_CHANNEL,
+        }
+        for kind, channel_id in destinations.items():
+            if kind in refreshed_banner_panels:
+                continue
+            channel = guild.get_channel(channel_id)
+            if not isinstance(channel, discord.TextChannel):
+                continue
+            try:
+                if kind in ("partners", "voice"):
+                    await setup_directory_panel(kind, channel)
+                else:
+                    await publish_public_panel(channel, kind)
+            except (discord.HTTPException, RuntimeError, ValueError, OSError):
+                log.exception("Could not apply %s to %s panel", selected.name, kind)
+            else:
+                refreshed_banner_panels.add(kind)
+                log.info("Evoke banner %s ready for %s", selected.name, kind)
+
+
 async def on_ready():
+    if not rotate_banners.is_running():
+        rotate_banners.start()
     if not collect_activity.is_running():
         collect_activity.start()
     if not rotate_presence.is_running():
@@ -1575,6 +1635,7 @@ async def main():
     finally:
         collect_activity.cancel()
         rotate_presence.cancel()
+        rotate_banners.cancel()
         await runner.cleanup()
 
 

@@ -16,6 +16,7 @@ category = None
 registry = None
 bot = None
 panel_msg = None
+banner_filename = "banner.png"
 loaded = False
 
 
@@ -24,7 +25,7 @@ def controls():
         return ui.Button(label=label, emoji=icon, custom_id="evc:" + action,
                          style=discord.ButtonStyle.primary if primary else discord.ButtonStyle.secondary)
     v = ui.LayoutView(timeout=None)
-    v.add_item(ui.Container(ui.MediaGallery(discord.MediaGalleryItem(media="attachment://banner.png")),
+    v.add_item(ui.Container(ui.MediaGallery(discord.MediaGalleryItem(media=f"attachment://{banner_filename}")),
         ui.TextDisplay("# Voice Rooms"), ui.TextDisplay(f"Join {lobby.mention} or select **Create VC** to open your private room. "
             "Use **Invite** to give a member access. Empty rooms close after 30 seconds."),
         ui.TextDisplay(f"**Rooms:** {len(rooms)}"),
@@ -74,7 +75,7 @@ async def expire(ch):
 
 
 async def setup(client, guild, store, banner):
-    global bot, registry, category, lobby, loaded, panel_msg
+    global bot, registry, category, lobby, loaded, panel_msg, banner_filename
     async with lock:
         bot, registry = client, store
         dest = await guild.fetch_channel(DEST) if DEST else None
@@ -110,10 +111,14 @@ async def setup(client, guild, store, banner):
         async for msg in target.history(limit=None):
             if msg.author.id == guild.me.id and any(getattr(child,"content","")=="# Voice Rooms"
                     for top in msg.components for child in getattr(top,"children",[])):
-                panel_msg = await msg.edit(view=controls(), attachments=[banner()])
+                image = banner()
+                banner_filename = image.filename
+                panel_msg = await msg.edit(view=controls(), attachments=[image])
                 break
         else:
-            panel_msg = await target.send(view=controls(),file=banner())
+            image = banner()
+            banner_filename = image.filename
+            panel_msg = await target.send(view=controls(), file=image)
         LOG.info("Voice Rooms panel ready in %s; destination %s; lobby %s; restored %s rooms", PANEL,DEST,lobby.id,len(rooms))
 
 
