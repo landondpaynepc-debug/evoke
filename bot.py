@@ -1169,6 +1169,12 @@ async def protect_audit_action(entry):
         if timeout is None or timeout == previous:
             return
         action = "timeout"
+    elif action == "member_role_update":
+        added_roles = (entry.after.roles if hasattr(entry.after, "roles") else ())
+        added = (entry.guild.get_role(role.id) or role for role in added_roles)
+        if not any(privileged_role(role) for role in added if isinstance(role, discord.Role)):
+            return
+        action = "privileged_role_grant"
     elif action not in DESTRUCTIVE_AUDIT_ACTIONS:
         return
     if actor_id in raid_kicks:
