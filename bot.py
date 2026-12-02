@@ -24,15 +24,18 @@ import partners
 import voice_rooms
 
 GUILD_ID = 1575010444890996857
-TICKET_CATEGORY = 1575019125225431040
+TICKET_CATEGORY = 1577507649090748558
 STAFF = 1575213997555327067
 FORMER_STAFF = 1575010444933070908
-WELCOME = 1575010445922795663
+WELCOME = 1577507653448499240
 RULES_CHANNEL = 1575010445922795664
 PARTNER_CHANNEL = 1577507665259528206
 VOICE_PANEL_CHANNEL = 1577507675393228870
 SUPPORT_PANEL_CHANNEL = 1577507659978903692
-JOIN_ROLE = 1575010444916170877
+CAREERS_PANEL_CHANNEL = 1577507661384126634
+REQUIREMENTS_PANEL_CHANNEL = 1577507658586398861
+TRANSCRIPTS_CHANNEL = 1577507696222146620
+JOIN_ROLE = 1577507620233674792
 WELCOME_EMOJI = "<:pfp:1575023459258601555>"
 SUPPORT = "support"
 REQUIREMENTS = "requirements"
@@ -96,8 +99,8 @@ def form_answers(i, key):
 
 CAREERS = "careers"
 REVIEWERS = 1575017606551838780
-ACCEPTANCE_ROLES = (STAFF,)
-REVIEW_LOG = 1575017802266443857
+ACCEPTANCE_ROLES = (1577507613774450780, 1577507612055048282)
+REVIEW_LOG = 1577507691549696111
 QUESTIONS = [
     "What staff experience do you have?",
     "Why do you want to join Evoke staff?",
@@ -202,6 +205,13 @@ async def grant_accepted_roles(guild, owner, reviewer):
     return None
 
 
+async def private_review_channel(guild):
+    channel = await guild.fetch_channel(REVIEW_LOG)
+    if not isinstance(channel, discord.TextChannel) or channel.permissions_for(guild.default_role).view_channel:
+        raise ValueError("The application review destination must be a private text channel.")
+    return channel
+
+
 async def career_action(i, action):
     if action == "start":
         return await career_start(i)
@@ -235,7 +245,7 @@ async def career_action(i, action):
         action, reviewer = parts[4], int(parts[5])
     else:
         await ch.edit(topic=prefix + f"reviewing/{message_id}/{action}/{reviewer}")
-    archive = await i.guild.fetch_channel(REVIEW_LOG)
+    archive = await private_review_channel(i.guild)
     if not isinstance(archive, discord.TextChannel) or archive.guild.id != GUILD_ID:
         return "Staff should check the reviewed-applications channel."
     if action == "Accepted":
@@ -258,7 +268,7 @@ async def career_action(i, action):
     await ch.edit(topic=prefix + f"{action}/{message_id}/{logged.id}")
     notice = f"Your Trial Staff application to **Evoke Esports** was **{action.lower()}**."
     if action == "Accepted":
-        notice += " Your staff role has been assigned."
+        notice += " Your staff roles have been assigned."
     try:
         user = await client.fetch_user(owner)
         await user.send(view=panel("# Evoke Careers", notice, f"Application channel: {ch.mention}"), file=upload())
@@ -342,7 +352,7 @@ async def dm_application_action(i, action):
     async with dm_review_lock:
         guild = client.get_guild(GUILD_ID)
         if verb == "send-reply":
-            queue = await guild.fetch_channel(REVIEW_LOG)
+            queue = await private_review_channel(guild)
             review = await queue.fetch_message(int(parts[2]))
             if not any(x.startswith(PREFIX + f"reviewdm:contact:{i.user.id}:") for x in dm_buttons(review)):
                 raise ValueError("This application belongs to another member.")
@@ -415,7 +425,7 @@ async def review_dm_action(i, action):
             await message.edit(view=review_view(owner, draft, answers, outcome, reviewer))
             notice = f"Your Trial Staff application to **Evoke Esports** was **{outcome.lower()}**."
             if outcome == "Accepted":
-                notice += " Your staff role has been assigned."
+                notice += " Your staff roles have been assigned."
             try:
                 user = await client.fetch_user(owner)
                 dm = await user.create_dm()
@@ -430,7 +440,7 @@ async def review_dm_action(i, action):
 
 
 SOCIALS = "socials"
-SOCIALS_CHANNEL = 1575286316000870440
+SOCIALS_CHANNEL = 1577507657240289481
 GUIDELINES = "guidelines"
 PANEL_TITLES = {SUPPORT: "# Evoke Support", REQUIREMENTS: "# Join Evoke", CAREERS: "# Evoke Careers",
                 SOCIALS: "# Evoke Socials", GUIDELINES: "# Evoke Guidelines"}
@@ -456,6 +466,7 @@ async def post_panel_command(message):
         return True
     target_id = {
         GUIDELINES: RULES_CHANNEL, SOCIALS: SOCIALS_CHANNEL, SUPPORT: SUPPORT_PANEL_CHANNEL,
+        CAREERS: CAREERS_PANEL_CHANNEL, REQUIREMENTS: REQUIREMENTS_PANEL_CHANNEL,
         "partners": PARTNER_CHANNEL, "voice": VOICE_PANEL_CHANNEL,
     }.get(destination)
     channel = guild.get_channel(target_id) if target_id else message.channel
@@ -617,16 +628,11 @@ async def save_transcript(channel, reason, allow_partial=False):
     staff = guild.get_role(STAFF)
     if staff is None:
         raise RuntimeError("Ticket staff role is unavailable.")
-    destination = next((c for c in guild.text_channels if c.topic == f"evoke-transcripts/{guild.id}"), None)
-    if destination is None:
-        destination = await guild.create_text_channel("ticket-transcripts", topic=f"evoke-transcripts/{guild.id}",
-            overwrites={guild.default_role: discord.PermissionOverwrite(view_channel=False),
-                        staff: discord.PermissionOverwrite(view_channel=True, read_message_history=True),
-                        guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, attach_files=True)})
-    if destination.permissions_for(guild.default_role).view_channel:
-        raise RuntimeError("The transcript archive must be private.")
+    destination = await guild.fetch_channel(TRANSCRIPTS_CHANNEL)
     if not isinstance(destination, discord.TextChannel) or destination.id == channel.id:
         raise RuntimeError("Transcript destination must be a separate text channel.")
+    if destination.permissions_for(guild.default_role).view_channel:
+        raise RuntimeError("The transcript archive must be private.")
     if not channel.permissions_for(channel.guild.me).read_message_history:
         raise RuntimeError("Missing Read Message History in the ticket.")
     body = io.BytesIO()
@@ -957,13 +963,25 @@ async def on_ready():
                     log.info("Socials panel ready %s", socials_message.jump_url)
             except discord.HTTPException:
                 log.exception("Could not publish socials in %s", SOCIALS_CHANNEL)
-            support_channel = guild.get_channel(SUPPORT_PANEL_CHANNEL)
-            if isinstance(support_channel, discord.TextChannel):
+            for kind, channel_id in ((SUPPORT, SUPPORT_PANEL_CHANNEL), (CAREERS, CAREERS_PANEL_CHANNEL),
+                                     (REQUIREMENTS, REQUIREMENTS_PANEL_CHANNEL)):
+                channel = guild.get_channel(channel_id)
+                if not isinstance(channel, discord.TextChannel):
+                    log.warning("Panel destination %s unavailable for %s", channel_id, kind)
+                    continue
                 try:
-                    support_message = await publish_public_panel(support_channel, SUPPORT)
-                    log.info("Support panel ready %s", support_message.jump_url)
+                    message = await publish_public_panel(channel, kind)
+                    log.info("%s panel ready %s", kind.capitalize(), message.jump_url)
                 except discord.HTTPException:
-                    log.exception("Could not publish support in %s", SUPPORT_PANEL_CHANNEL)
+                    log.exception("Could not publish %s in %s", kind, channel_id)
+            for name, channel_id in (("application review", REVIEW_LOG), ("transcripts", TRANSCRIPTS_CHANNEL)):
+                destination = guild.get_channel(channel_id)
+                if isinstance(destination, discord.TextChannel):
+                    log.info("Evoke %s destination %s private=%s send=%s", name, channel_id,
+                             not destination.permissions_for(guild.default_role).view_channel,
+                             destination.permissions_for(guild.me).send_messages)
+                else:
+                    log.warning("Evoke %s destination %s unavailable", name, channel_id)
             panel_locations["partners"] = PARTNER_CHANNEL
             panel_locations["voice"] = VOICE_PANEL_CHANNEL
             for kind, channel_id in panel_locations.items():
@@ -1187,7 +1205,7 @@ async def health(request):
                         status=200 if client.is_ready() else 503)
 
 
-AUDIT_CHANNEL = 1575689116136513646
+AUDIT_CHANNEL = 1577507692866572389
 audit_log = logging.getLogger("evoke.audit")
 
 
