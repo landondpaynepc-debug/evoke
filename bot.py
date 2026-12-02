@@ -482,7 +482,7 @@ async def post_panel_command(message):
         return False
     guild = message.guild
     if not (trusted_operator(guild, message.author.id) or any(r.id == STAFF for r in message.author.roles)):
-        await message.reply("Only Evoke staff or members with Manage Server can post panels.", mention_author=False)
+        await message.reply("Only Evoke staff or members with Manage Server can post panels.", nonce=f"reply:{message.id}", mention_author=False)
         return True
     target_id = {
         GUIDELINES: RULES_CHANNEL, SOCIALS: SOCIALS_CHANNEL, SUPPORT: SUPPORT_PANEL_CHANNEL,
@@ -491,7 +491,7 @@ async def post_panel_command(message):
     }.get(destination)
     channel = guild.get_channel(target_id) if target_id else message.channel
     if not isinstance(channel, discord.TextChannel):
-        await message.reply("Run this command in a server text channel.", mention_author=False)
+        await message.reply("Run this command in a server text channel.", nonce=f"reply:{message.id}", mention_author=False)
         return True
     async with publish_lock:
         if destination in ("partners", "voice"):
@@ -501,18 +501,18 @@ async def post_panel_command(message):
                 await activity_stats.storage.send(f"EVOKE-PANEL {destination} {channel.id}")
                 panel_locations[destination] = channel.id
         else:
-            await publish_public_panel(channel, destination)
+            await publish_public_panel(channel, destination, nonce=f"panel:{message.id}")
     return True
 
 
-async def publish_public_panel(channel, destination):
+async def publish_public_panel(channel, destination, *, nonce=None):
     view = public_panel(destination)
     async for existing in channel.history(limit=None):
         if existing.author.id == client.user.id and any(PANEL_TITLES[destination] in component_text(c)
                                                        for c in existing.components):
             await existing.edit(view=view, attachments=[upload()])
             return existing
-    return await channel.send(view=view, file=upload())
+    return await channel.send(view=view, file=upload(), nonce=nonce)
 
 
 async def setup_directory_panel(kind, channel):
@@ -1347,9 +1347,9 @@ async def dispatch_text_command(message):
         if not (trusted_operator(message.guild, message.author.id)
                 or any(role.id == STAFF for role in message.author.roles)):
             await message.reply("Only Evoke staff, the server owner, or the bot creator can use .say.",
-                                mention_author=False)
+                                nonce=f"reply:{message.id}", mention_author=False)
         elif len(command) == 1:
-            await message.reply("Usage: `.say <message>`", mention_author=False)
+            await message.reply("Usage: `.say <message>`", nonce=f"reply:{message.id}", mention_author=False)
         else:
             await message.channel.send(command[1], nonce=str(message.id),
                                        allowed_mentions=discord.AllowedMentions.none())
@@ -1388,7 +1388,7 @@ async def on_message(message):
             except (discord.HTTPException, RuntimeError, ValueError):
                 log.exception("Command failed in %s", message.channel.id)
                 await message.reply("The command could not finish. Check my permissions and try again.",
-                                    mention_author=False)
+                                    nonce=f"reply:{message.id}", mention_author=False)
                 return
             try:
                 await message.delete()
