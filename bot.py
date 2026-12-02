@@ -1319,6 +1319,15 @@ async def on_message(message):
             return
     if message.guild and message.guild.id == GUILD_ID and not message.author.bot:
         await activity_stats.message_event(message)
+        command = message.content.strip().split(maxsplit=1)
+        if command and command[0].lower() == ".say":
+            if not trusted_operator(message.guild, message.author.id):
+                await message.reply("Only the server owner or bot creator can use .say.", mention_author=False)
+            elif len(command) == 1:
+                await message.reply("Usage: `.say <message>`", mention_author=False)
+            else:
+                await message.channel.send(command[1], allowed_mentions=discord.AllowedMentions.none())
+            return
         if message.content.strip().lower() == ".addpartner":
             await partners.command(message, STAFF)
         else:
