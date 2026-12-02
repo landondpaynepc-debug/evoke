@@ -40,6 +40,7 @@ JOIN_ROLE = 1577507620233674792
 SUPPORT = "support"
 REQUIREMENTS = "requirements"
 CENTRAL_TIME = ZoneInfo("America/Chicago")
+SUPPORT_MENU_REOPENS = datetime(2026, 12, 2, 12, tzinfo=CENTRAL_TIME)
 
 
 def scheduled_banner(day):
@@ -86,10 +87,16 @@ REQUESTS = {
 }
 
 
+def support_menu_paused():
+    return datetime.now(CENTRAL_TIME) < SUPPORT_MENU_REOPENS
+
+
 def request_menu():
     options = [discord.SelectOption(label=name, value=key, emoji=emoji)
                for key, (name, emoji, _) in REQUESTS.items()]
-    return ui.Select(custom_id=PREFIX + "choose", placeholder="Choose a ticket category", options=options)
+    paused = support_menu_paused()
+    placeholder = "Reopens Dec 2 at noon Central" if paused else "Choose a ticket category"
+    return ui.Select(custom_id=PREFIX + "choose", placeholder=placeholder, options=options, disabled=paused)
 
 
 def request_form(key):
@@ -766,6 +773,9 @@ async def on_interaction(i):
     if not cid.startswith(PREFIX):
         return
     action = cid[len(PREFIX):]
+    if i.guild_id == GUILD_ID and action == "choose" and support_menu_paused():
+        await i.response.send_message("The Support Tickets menu reopens at noon Central on December 2.", ephemeral=True)
+        return
     staff_menu = (action == "choose" and i.data.get("values") == ["staff"])
     start_dm = i.guild_id == GUILD_ID and (action == "career:apply" or staff_menu)
     in_dm = i.guild_id is None and action.startswith("applydm:")
@@ -960,7 +970,8 @@ async def rotate_banners():
             "partners": PARTNER_CHANNEL, "voice": VOICE_PANEL_CHANNEL,
         }
         for kind, channel_id in destinations.items():
-            if kind in refreshed_banner_panels:
+            refresh_key = (kind, support_menu_paused()) if kind == SUPPORT else kind
+            if refresh_key in refreshed_banner_panels:
                 continue
             channel = guild.get_channel(channel_id)
             if not isinstance(channel, discord.TextChannel):
@@ -973,7 +984,9 @@ async def rotate_banners():
             except (discord.HTTPException, RuntimeError, ValueError, OSError):
                 log.exception("Could not apply %s to %s panel", selected.name, kind)
             else:
-                refreshed_banner_panels.add(kind)
+                refreshed_banner_panels.add(refresh_key)
+                if kind == SUPPORT:
+                    log.info("Support Tickets dropdown disabled=%s", refresh_key[1])
                 log.info("Evoke banner %s ready for %s", selected.name, kind)
 
 
