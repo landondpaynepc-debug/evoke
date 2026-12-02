@@ -1328,7 +1328,15 @@ async def on_message(message):
             elif len(command) == 1:
                 await message.reply("Usage: `.say <message>`", mention_author=False)
             else:
-                await message.channel.send(command[1], allowed_mentions=discord.AllowedMentions.none())
+                await message.channel.send(command[1], nonce=str(message.id),
+                                           allowed_mentions=discord.AllowedMentions.none())
+                try:
+                    await message.delete()
+                except discord.NotFound:
+                    pass  # Another delivery already removed the command.
+                except discord.HTTPException:
+                    log.warning("Could not delete .say command %s in channel %s",
+                                message.id, message.channel.id)
             return
         if message.content.strip().lower() == ".addpartner":
             await partners.command(message, STAFF)
