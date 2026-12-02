@@ -29,7 +29,9 @@ STAFF = 1575213997555327067
 FORMER_STAFF = 1575010444933070908
 WELCOME = 1575010445922795663
 RULES_CHANNEL = 1575010445922795664
-PARTNER_CHANNEL = 1575010446262411274
+PARTNER_CHANNEL = 1577507665259528206
+VOICE_PANEL_CHANNEL = 1577507675393228870
+SUPPORT_PANEL_CHANNEL = 1577507659978903692
 JOIN_ROLE = 1575010444916170877
 WELCOME_EMOJI = "<:pfp:1575023459258601555>"
 SUPPORT = "support"
@@ -452,7 +454,10 @@ async def post_panel_command(message):
     if not (trusted_operator(guild, message.author.id) or any(r.id == STAFF for r in message.author.roles)):
         await message.reply("Only Evoke staff or members with Manage Server can post panels.", mention_author=False)
         return True
-    target_id = {GUIDELINES: RULES_CHANNEL, SOCIALS: SOCIALS_CHANNEL, "partners": PARTNER_CHANNEL}.get(destination)
+    target_id = {
+        GUIDELINES: RULES_CHANNEL, SOCIALS: SOCIALS_CHANNEL, SUPPORT: SUPPORT_PANEL_CHANNEL,
+        "partners": PARTNER_CHANNEL, "voice": VOICE_PANEL_CHANNEL,
+    }.get(destination)
     channel = guild.get_channel(target_id) if target_id else message.channel
     if not isinstance(channel, discord.TextChannel):
         await message.reply("Run this command in a server text channel.", mention_author=False)
@@ -952,7 +957,15 @@ async def on_ready():
                     log.info("Socials panel ready %s", socials_message.jump_url)
             except discord.HTTPException:
                 log.exception("Could not publish socials in %s", SOCIALS_CHANNEL)
+            support_channel = guild.get_channel(SUPPORT_PANEL_CHANNEL)
+            if isinstance(support_channel, discord.TextChannel):
+                try:
+                    support_message = await publish_public_panel(support_channel, SUPPORT)
+                    log.info("Support panel ready %s", support_message.jump_url)
+                except discord.HTTPException:
+                    log.exception("Could not publish support in %s", SUPPORT_PANEL_CHANNEL)
             panel_locations["partners"] = PARTNER_CHANNEL
+            panel_locations["voice"] = VOICE_PANEL_CHANNEL
             for kind, channel_id in panel_locations.items():
                 channel = guild.get_channel(channel_id)
                 if channel:
