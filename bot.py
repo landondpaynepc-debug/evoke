@@ -488,7 +488,7 @@ async def post_panel_command(message):
         return False
     guild = message.guild
     if not (trusted_operator(guild, message.author.id) or any(r.id == guild_setting('STAFF') for r in message.author.roles)):
-        await message.reply("Only Evoke staff or members with Manage Server can post panels.", nonce=f"reply:{message.id}", mention_author=False)
+        await message.reply("Only Evoke staff or members with Manage Server can post panels.", nonce=f"rp:{message.id}", mention_author=False)
         return True
     target_id = {
         GUIDELINES: guild_setting('RULES_CHANNEL'), SOCIALS: guild_setting('SOCIALS_CHANNEL'), SUPPORT: guild_setting('SUPPORT_PANEL_CHANNEL'),
@@ -497,7 +497,7 @@ async def post_panel_command(message):
     }.get(destination)
     channel = guild.get_channel(target_id) if target_id else message.channel
     if not isinstance(channel, discord.TextChannel):
-        await message.reply("Run this command in a server text channel.", nonce=f"reply:{message.id}", mention_author=False)
+        await message.reply("Run this command in a server text channel.", nonce=f"rp:{message.id}", mention_author=False)
         return True
     async with publish_lock:
         if destination in ("partners", "voice"):
@@ -506,7 +506,7 @@ async def post_panel_command(message):
                 await activity_stats.storage.send(f"EVOKE-PANEL {destination} {channel.id}")
                 panel_locations[destination] = channel.id
         else:
-            await publish_public_panel(channel, destination, nonce=f"panel:{message.id}")
+            await publish_public_panel(channel, destination, nonce=f"pn:{message.id}")
     return True
 
 
@@ -1492,7 +1492,7 @@ async def dispatch_text_command(message):
         return
     if message.content.strip().lower() == ".raidprotect":
         if message.author.id not in RAID_BYPASS_USERS:
-            await message.reply("You cannot use .raidprotect.", nonce=f"reply:{message.id}", mention_author=False)
+            await message.reply("You cannot use .raidprotect.", nonce=f"rp:{message.id}", mention_author=False)
             return
         await load_raid_setting(message.guild)
         await message.channel.send(view=raid_protection_panel(), file=upload(), nonce=f"raid:{message.id}")
@@ -1501,9 +1501,9 @@ async def dispatch_text_command(message):
         if not (trusted_operator(message.guild, message.author.id)
                 or any(role.id == guild_setting('STAFF') for role in message.author.roles)):
             await message.reply("Only Evoke staff, the server owner, or the bot creator can use .say.",
-                                nonce=f"reply:{message.id}", mention_author=False)
+                                nonce=f"rp:{message.id}", mention_author=False)
         elif len(command) == 1:
-            await message.reply("Usage: `.say <message>`", nonce=f"reply:{message.id}", mention_author=False)
+            await message.reply("Usage: `.say <message>`", nonce=f"rp:{message.id}", mention_author=False)
         else:
             await message.channel.send(command[1], nonce=str(message.id),
                                        allowed_mentions=discord.AllowedMentions.none())
@@ -1543,7 +1543,7 @@ async def on_message(message):
             except (discord.HTTPException, RuntimeError, ValueError):
                 log.exception("Command failed in %s", message.channel.id)
                 await message.reply("The command could not finish. Check my permissions and try again.",
-                                    nonce=f"reply:{message.id}", mention_author=False)
+                                    nonce=f"rp:{message.id}", mention_author=False)
                 return
             try:
                 await message.delete()
@@ -2088,7 +2088,7 @@ async def publish_setup_panel(command):
             if existing.author.id == client.user.id and SETUP_PREFIX + "publish" in dm_buttons(existing):
                 await refresh_setup_panel(existing)
                 return
-        await command.channel.send(view=setup_panel(), file=upload(), nonce=f"setup:{command.id}",
+        await command.channel.send(view=setup_panel(), file=upload(), nonce=f"sp:{command.id}",
                                    allowed_mentions=discord.AllowedMentions.none())
 
 
@@ -2166,7 +2166,7 @@ async def globalban_command(message, parts, *, unban=False):
                  "This confirmation expires after five minutes.",
                  ui.ActionRow(ui.Button(label=f"Confirm {label}", style=discord.ButtonStyle.danger,
                      custom_id=f"{GLOBALBAN_PREFIX}{mode}{message.author.id}:{user_id}:{cutoff}")))
-    await message.channel.send(view=view, file=upload(), nonce=f"global:{message.id}",
+    await message.channel.send(view=view, file=upload(), nonce=f"gb:{message.id}",
                                allowed_mentions=discord.AllowedMentions.none())
 
 
