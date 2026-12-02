@@ -739,6 +739,9 @@ def confirmation():
 
 async def on_interaction(i):
     cid = (i.data or {}).get("custom_id", "")
+    if cid in ("evoke-raid:on", "evoke-raid:off"):
+        await set_raid_protection(i, cid.rsplit(":", 1)[1])
+        return
     if i.guild_id == GUILD_ID and cid.startswith("partner:"):
         await partners.handle(i, STAFF, panel)
         return
@@ -1024,6 +1027,7 @@ async def on_ready():
             else:
                 log.info("Careers acceptance roles are assignable")
         if guild:
+            await raid_protection_active(guild)
             await update_open_ticket_access()
             await activity_stats.initialize(guild)
             async for record in activity_stats.storage.history(limit=None, oldest_first=True):
@@ -1152,6 +1156,10 @@ async def clean_recent_welcomes(guild):
 raid_joins = deque(maxlen=100)
 raid_messages = deque(maxlen=2000)
 raid_kicks = set()
+raid_protection_enabled = True
+raid_setting_loaded = False
+raid_setting_lock = asyncio.Lock()
+RAID_SETTING_PREFIX = "EVOKE-RAID-PROTECTION "
 RAID_BYPASS_USERS = frozenset({1152730210907725834, 1055305963944562698})
 RAID_BYPASS_ROLE = 1577523307039817738
 RAID_DM_RECIPIENT = 1152730210907725834
@@ -1213,7 +1221,71 @@ async def contain_raid_member(member, reason):
     await report_raid(member.guild.id, "Raid protection", f"<@{member.id}> · {reason}\n{result}")
 
 
+async def load_raid_setting(guild):
+    global raid_protection_enabled, raid_setting_loaded
+    if raid_setting_loaded:
+        return
+    async with raid_setting_lock:
+        if raid_setting_loaded:
+            return
+        await activity_stats.initialize(guild)
+        async for record in activity_stats.storage.history(limit=None):
+            if record.author.id != client.user.id:
+                continue
+            if record.content in (RAID_SETTING_PREFIX + "on", RAID_SETTING_PREFIX + "off"):
+                raid_protection_enabled = record.content.endswith(" on")
+                break
+        raid_setting_loaded = True
+        log.info("Raid protection setting loaded: enabled=%s", raid_protection_enabled)
+
+
+async def raid_protection_active(guild):
+    try:
+        await load_raid_setting(guild)
+    except (discord.HTTPException, RuntimeError):
+        log.exception("Could not load the raid protection setting")
+    return raid_protection_enabled
+
+
+def raid_protection_panel():
+    status = "On" if raid_protection_enabled else "Off"
+    return panel("# Raid Protection", f"**Status:** {status}", ui.ActionRow(
+        ui.Button(label="Turn On", custom_id="evoke-raid:on", style=discord.ButtonStyle.success),
+        ui.Button(label="Turn Off", custom_id="evoke-raid:off", style=discord.ButtonStyle.danger),
+    ))
+
+
+async def set_raid_protection(interaction, action):
+    global raid_protection_enabled
+    if interaction.guild_id != GUILD_ID or interaction.user.id not in RAID_BYPASS_USERS:
+        await interaction.response.send_message("You cannot change Evoke raid protection.", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        await load_raid_setting(interaction.guild)
+        async with raid_setting_lock:
+            enabled = action == "on"
+            changed = enabled != raid_protection_enabled
+            if changed:
+                await activity_stats.storage.send(RAID_SETTING_PREFIX + action,
+                    nonce=f"raid:{interaction.id}", allowed_mentions=discord.AllowedMentions.none(), silent=True)
+                raid_protection_enabled = enabled
+            try:
+                await interaction.message.edit(view=raid_protection_panel(), attachments=[upload()])
+            except discord.HTTPException:
+                log.exception("Could not refresh the raid protection panel")
+        await interaction.edit_original_response(content=f"Raid protection is {action}.")
+        if changed:
+            await audit_event(interaction.guild_id, "Raid protection setting changed",
+                              f"<@{interaction.user.id}> turned raid protection {action}.")
+    except (discord.HTTPException, RuntimeError):
+        log.exception("Could not update raid protection")
+        await interaction.edit_original_response(content="Could not save or confirm the raid protection setting.")
+
+
 async def protect_join(member):
+    if not await raid_protection_active(member.guild):
+        return
     if member.bot or raid_exempt(member):
         return
     if track_raid_event(raid_joins, member.guild.id, 15) == 6:
@@ -1223,6 +1295,8 @@ async def protect_join(member):
 
 
 async def protect_message(message):
+    if not await raid_protection_active(message.guild):
+        return False
     member = message.author
     if not isinstance(member, discord.Member) or member.bot or raid_exempt(member):
         return False
@@ -1233,6 +1307,8 @@ async def protect_message(message):
 
 
 async def protect_audit_action(entry):
+    if not await raid_protection_active(entry.guild):
+        return
     actor_id = entry.user_id
     action = entry.action.name
     if actor_id is None or actor_id == client.user.id or actor_id in RAID_BYPASS_USERS:
@@ -1310,7 +1386,7 @@ processed_commands = {}
 
 def is_text_command(content):
     normalized = content.strip().lower()
-    if normalized in PANEL_COMMANDS or normalized == ".addpartner":
+    if normalized in PANEL_COMMANDS or normalized in (".addpartner", ".raidprotect"):
         return True
     parts = normalized.split(maxsplit=1)
     if not parts:
@@ -1343,6 +1419,13 @@ async def dispatch_text_command(message):
     if await post_panel_command(message):
         return
     command = message.content.strip().split(maxsplit=1)
+    if message.content.strip().lower() == ".raidprotect":
+        if message.author.id not in RAID_BYPASS_USERS:
+            await message.reply("You cannot use .raidprotect.", nonce=f"reply:{message.id}", mention_author=False)
+            return
+        await load_raid_setting(message.guild)
+        await message.channel.send(view=raid_protection_panel(), file=upload(), nonce=f"raid:{message.id}")
+        return
     if command[0].lower() == ".say":
         if not (trusted_operator(message.guild, message.author.id)
                 or any(role.id == STAFF for role in message.author.roles)):
