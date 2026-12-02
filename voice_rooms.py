@@ -24,7 +24,7 @@ def controls():
         return ui.Button(label=label, emoji=icon, custom_id="evc:" + action,
                          style=discord.ButtonStyle.primary if primary else discord.ButtonStyle.secondary)
     v = ui.LayoutView(timeout=None)
-    v.add_item(ui.Container(ui.MediaGallery(discord.MediaGalleryItem(media="attachment://banner.webp")),
+    v.add_item(ui.Container(ui.MediaGallery(discord.MediaGalleryItem(media="attachment://banner.png")),
         ui.TextDisplay("# Voice Rooms"), ui.TextDisplay(f"Join {lobby.mention} or select **Create VC** to open your private room. "
             "Use **Invite** to give a member access. Empty rooms close after 30 seconds."),
         ui.TextDisplay(f"**Rooms:** {len(rooms)}"),

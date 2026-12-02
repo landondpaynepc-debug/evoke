@@ -25,8 +25,8 @@ import voice_rooms
 
 GUILD_ID = 1575010444890996857
 TICKET_CATEGORY = 1577507649090748558
-STAFF = 1575213997555327067
-FORMER_STAFF = 1575010444933070908
+STAFF = 1577507613774450780
+FORMER_STAFF = 1575213997555327067
 WELCOME = 1577507653448499240
 RULES_CHANNEL = 1575010445922795664
 PARTNER_CHANNEL = 1577507665259528206
@@ -39,7 +39,7 @@ JOIN_ROLE = 1577507620233674792
 WELCOME_EMOJI = "<:pfp:1575023459258601555>"
 SUPPORT = "support"
 REQUIREMENTS = "requirements"
-BANNER = ROOT / "banner.webp"
+BANNER = ROOT / "banner.png"
 TICKET_BUTTONS = "evoke-ticket:v2:"
 PREFIX = f"evoke:{GUILD_ID}:"
 log = logging.getLogger("evoke")
@@ -55,7 +55,7 @@ def button(label, action, style=discord.ButtonStyle.secondary):
 
 def panel(*items):
     gallery = ui.MediaGallery(discord.MediaGalleryItem(
-        media="attachment://banner.webp", description="Evoke Esports banner"))
+        media="attachment://banner.png", description="Evoke Esports banner"))
     view = ui.LayoutView(timeout=None)
     view.add_item(ui.Container(gallery, *(ui.TextDisplay(item) if isinstance(item, str)
                                          else item for item in items)))
@@ -576,7 +576,7 @@ def ticket_data(channel):
 
 
 def upload():
-    return discord.File(BANNER, filename="banner.webp")
+    return discord.File(BANNER, filename="banner.png")
 
 
 async def open_ticket(i, key=None):
@@ -585,7 +585,8 @@ async def open_ticket(i, key=None):
         return "The configured ticket category is unavailable. Please let Evoke staff know."
     role = i.guild.get_role(STAFF)
     if i.guild_id != GUILD_ID or role is None:
-        return "Staff should check the support channel, ticket category, and role IDs."
+        log.error("Cannot open ticket: staff role %s available=%s in guild %s", STAFF, role is not None, i.guild_id)
+        return "The configured ticket staff role is unavailable. Please contact Evoke staff."
     async with ticket_lock:
         try:
             channels = await i.guild.fetch_channels()
@@ -829,7 +830,7 @@ async def update_open_ticket_access():
     async with ticket_lock:
         for channel in guild.text_channels:
             data = ticket_data(channel)
-            archive = channel.topic == f"evoke-transcripts/{guild.id}"
+            archive = channel.id == TRANSCRIPTS_CHANNEL and not channel.permissions_for(guild.default_role).view_channel
             if not archive and (not data or data[2] != "open"):
                 continue
             try:
@@ -936,6 +937,12 @@ async def on_ready():
             log.info("Welcome configuration: member_events=%s send=%s fallback_join_messages=%s",
                      client.intents.members, bool(target and target.permissions_for(guild.me).send_messages),
                      bool(guild.system_channel and guild.system_channel_flags.join_notifications and guild.system_channel.permissions_for(guild.me).view_channel))
+            staff = guild.get_role(STAFF)
+            transcripts = guild.get_channel(TRANSCRIPTS_CHANNEL)
+            if isinstance(transcripts, discord.TextChannel):
+                perms = transcripts.permissions_for(guild.me)
+                log.info("Ticket configuration staff=%s archive_attachments=%s",
+                         bool(staff), perms.attach_files)
             error = acceptance_role_error(guild, [guild.get_role(r) for r in ACCEPTANCE_ROLES])
             if error:
                 log.warning("Careers role configuration: %s", error)
