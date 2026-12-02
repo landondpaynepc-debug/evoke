@@ -945,12 +945,14 @@ async def rotate_banners():
 
         if profile_banner != selected:
             try:
-                await client.user.edit(banner=selected.read_bytes())
+                logo_name = selected.name if selected.parent.name == "banners" else "blue.png"
+                logo = ROOT / "logos" / logo_name
+                await client.user.edit(banner=selected.read_bytes(), avatar=logo.read_bytes())
             except (discord.HTTPException, OSError):
                 log.exception("Could not apply Evoke profile banner %s", selected.name)
             else:
                 profile_banner = selected
-                log.info("Evoke profile banner ready %s", selected.name)
+                log.info("Evoke profile banner and avatar ready: %s / %s", selected.name, logo.name)
 
         destinations = {
             GUIDELINES: RULES_CHANNEL, SOCIALS: SOCIALS_CHANNEL, SUPPORT: SUPPORT_PANEL_CHANNEL,
