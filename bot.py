@@ -756,9 +756,11 @@ def confirmation():
 
 async def on_interaction(i):
     cid = (i.data or {}).get("custom_id", "")
-    if cid.startswith((SETUP_PREFIX, GLOBALBAN_PREFIX)):
+    if cid.startswith((SETUP_PREFIX, GLOBALBAN_PREFIX, SERVERS_PREFIX)):
         try:
-            if cid.startswith(SETUP_PREFIX):
+            if cid.startswith(SERVERS_PREFIX):
+                await servers_interaction(i, cid[len(SERVERS_PREFIX):])
+            elif cid.startswith(SETUP_PREFIX):
                 await setup_interaction(i, cid[len(SETUP_PREFIX):])
             else:
                 await confirm_globalban(i, cid[len(GLOBALBAN_PREFIX):])
@@ -1443,7 +1445,7 @@ processed_commands = {}
 
 def is_text_command(content):
     normalized = content.strip().lower()
-    if normalized in PANEL_COMMANDS or normalized in (".addpartner", ".raidprotect", ".setup"):
+    if normalized in PANEL_COMMANDS or normalized in (".addpartner", ".raidprotect", ".setup", ".servers"):
         return True
     parts = normalized.split(maxsplit=1)
     if not parts:
@@ -1478,6 +1480,9 @@ async def dispatch_text_command(message):
     command = message.content.strip().split(maxsplit=1)
     if command[0].lower() in (".globalban", ".unglobalban"):
         await globalban_command(message, command, unban=command[0].lower() == ".unglobalban")
+        return
+    if message.content.strip().lower() == ".servers":
+        await publish_servers_panel(message)
         return
     if message.content.strip().lower() == ".setup":
         if not trusted_operator(message.guild, message.author.id):
@@ -1867,6 +1872,70 @@ SETUP_SECTIONS = {
 }
 ROLE_FIELDS = {"STAFF", "JOIN_ROLE", "REVIEWERS", "ACCEPTANCE_ROLES"}
 PRIVATE_FIELDS = {"REVIEW_LOG", "TRANSCRIPTS_CHANNEL", "AUDIT_CHANNEL"}
+SERVERS_PREFIX = "evoke-servers:"
+SERVER_RECORD_PREFIX = "EVOKE-SERVER "
+evoke_servers = {}
+
+
+def servers_panel():
+    links = "\n".join(f"• [{discord.utils.escape_markdown(name)}](https://discord.gg/{invite})"
+                      for name, invite in evoke_servers.values())
+    return panel("# Evoke Servers", links or "No servers have been added yet.",
+                 ui.ActionRow(ui.Button(label="Add Server", custom_id=SERVERS_PREFIX + "add",
+                                        style=discord.ButtonStyle.primary)))
+
+
+async def publish_servers_panel(message):
+    async with publish_lock:
+        async for existing in message.channel.history(limit=100):
+            if existing.author.id == client.user.id and SERVERS_PREFIX + "add" in dm_buttons(existing):
+                await existing.edit(view=servers_panel(), attachments=[upload()],
+                                    allowed_mentions=discord.AllowedMentions.none())
+                return
+        await message.channel.send(view=servers_panel(), file=upload(), nonce=f"servers:{message.id}",
+                                   allowed_mentions=discord.AllowedMentions.none())
+
+
+async def servers_interaction(i, action):
+    if i.guild_id not in EVOKE_GUILDS or not trusted_operator(i.guild, i.user.id):
+        await i.response.send_message("Only the server owner or bot creator can edit this directory.", ephemeral=True)
+        return
+    if action == "add":
+        modal = ui.Modal(title="Add an Evoke server", custom_id=SERVERS_PREFIX + "save")
+        modal.add_item(ui.Label(text="Server name", component=ui.TextInput(custom_id="name", max_length=75)))
+        modal.add_item(ui.Label(text="Discord invite", component=ui.TextInput(custom_id="invite", max_length=130)))
+        await i.response.send_modal(modal)
+        return
+    if action != "save":
+        return
+    await i.response.defer(ephemeral=True, thinking=True)
+    try:
+        fields = {row["component"]["custom_id"]: row["component"]["value"].strip()
+                  for row in i.data["components"]}
+        name = fields["name"]
+        if not name or any(char in name for char in "[]\n\r"):
+            raise ValueError("Enter a server name without brackets or line breaks.")
+        invite = partners.parse_invite(fields["invite"])
+        async with settings_lock:
+            if name.casefold() not in evoke_servers and len(evoke_servers) >= 20:
+                raise ValueError("The directory supports up to 20 servers.")
+            await activity_stats.storage.send(SERVER_RECORD_PREFIX + json.dumps([name, invite]),
+                                              nonce=f"es:{i.id}", silent=True)
+            evoke_servers[name.casefold()] = (name, invite)
+    except (ValueError, KeyError) as error:
+        await i.edit_original_response(content=str(error))
+        return
+    if i.message:
+        try:
+            await i.message.edit(view=servers_panel(), attachments=[upload()],
+                                 allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            log.exception("Could not refresh Evoke server directory")
+            await i.edit_original_response(content="Saved. Run `.servers` to refresh the panel.")
+            return
+    await i.edit_original_response(content="Server saved to the Evoke directory.")
+
+
 SETUP_PREFIX = "evoke-setup:"
 GLOBALBAN_PREFIX = "evoke-globalban:"
 
@@ -1895,7 +1964,13 @@ async def load_guild_settings():
             raise RuntimeError("The main Evoke server is unavailable.")
         await activity_stats.initialize(home)
         async for msg in activity_stats.storage.history(limit=None, oldest_first=True):
-            if msg.author.id != client.user.id or not msg.content.startswith("EVOKE-SETUP "):
+            if msg.author.id != client.user.id:
+                continue
+            if msg.content.startswith(SERVER_RECORD_PREFIX):
+                name, invite = json.loads(msg.content[len(SERVER_RECORD_PREFIX):])
+                evoke_servers[name.casefold()] = (name, invite)
+                continue
+            if not msg.content.startswith("EVOKE-SETUP "):
                 continue
             _, guild_id, payload = msg.content.split(" ", 2)
             if guild_id.isdecimal() and int(guild_id) in EVOKE_GUILDS:
