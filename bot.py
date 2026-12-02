@@ -36,7 +36,6 @@ CAREERS_PANEL_CHANNEL = 1577507661384126634
 REQUIREMENTS_PANEL_CHANNEL = 1577507658586398861
 TRANSCRIPTS_CHANNEL = 1577507696222146620
 JOIN_ROLE = 1577507620233674792
-WELCOME_EMOJI = "<:pfp:1575023459258601555>"
 SUPPORT = "support"
 REQUIREMENTS = "requirements"
 BANNER = ROOT / "banner.png"
@@ -1020,7 +1019,7 @@ def welcome_panel(member, count):
     view = ui.LayoutView(timeout=None)
     count_label = f"Members: {count:,}" if count is not None else "Members"
     view.add_item(ui.Container(
-        ui.TextDisplay(f"{WELCOME_EMOJI} Welcome {member.mention} to **Evoke Esports™**! "
+        ui.TextDisplay(f"Welcome {member.mention} to **Evoke Esports™**! "
                        "Read the server rules to get started."),
         ui.ActionRow(ui.Button(label=count_label, disabled=True, custom_id="evoke:member-count"),
                      ui.Button(label="Server Rules", emoji="📋", url=f"https://discord.com/channels/{member.guild.id}/{RULES_CHANNEL}"))))
@@ -1051,7 +1050,7 @@ async def clean_recent_welcomes(guild):
             if msg.author.id != client.user.id:
                 continue
             lines = [line for cmp in msg.components for line in component_text(cmp)]
-            prefix = f"{WELCOME_EMOJI} Welcome <@"
+            prefix = "Welcome <@"
             line = next((s for s in lines if s.startswith(prefix)), "")
             raw_id, sep, tail = line[len(prefix):].partition("> to **Evoke Esports™**!")
             if not sep or not raw_id.isdecimal():
