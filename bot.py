@@ -1,5 +1,9 @@
 """Evoke Systems | Discord support and roster applications."""
 import asyncio
+from contextvars import ContextVar
+from functools import wraps
+import importlib.util
+import json
 from uuid import uuid4
 from collections import deque
 from time import monotonic
@@ -55,7 +59,6 @@ active_banner = scheduled_banner(datetime.now(CENTRAL_TIME).date())
 profile_banner = None
 refreshed_banner_panels = set()
 TICKET_BUTTONS = "evoke-ticket:v2:"
-PREFIX = f"evoke:{GUILD_ID}:"
 log = logging.getLogger("evoke")
 ticket_lock = asyncio.Lock()
 publish_lock = asyncio.Lock()
@@ -63,7 +66,7 @@ client: discord.Client
 
 
 def button(label, action, style=discord.ButtonStyle.secondary):
-    prefix = TICKET_BUTTONS if action in ('close', 'delete', 'delete-partial') else PREFIX
+    prefix = TICKET_BUTTONS if action in ('close', 'delete', 'delete-partial') else guild_prefix()
     return ui.Button(label=label, custom_id=prefix + action, style=style)
 
 
@@ -95,14 +98,14 @@ def support_menu_paused():
 def request_menu():
     options = [discord.SelectOption(label=name, value=key, emoji=emoji)
                for key, (name, emoji, _) in REQUESTS.items()]
-    paused = support_menu_paused()
+    paused = current_guild.get() == GUILD_ID and support_menu_paused()
     placeholder = "Reopens Dec 2 at noon Central" if paused else "Choose a ticket category"
-    return ui.Select(custom_id=PREFIX + "choose", placeholder=placeholder, options=options, disabled=paused)
+    return ui.Select(custom_id=guild_prefix() + "choose", placeholder=placeholder, options=options, disabled=paused)
 
 
 def request_form(key):
     name, _, fields = REQUESTS[key]
-    modal = ui.Modal(title=name, custom_id=PREFIX + "form:" + key)
+    modal = ui.Modal(title=name, custom_id=guild_prefix() + "form:" + key)
     for n, label in enumerate(fields):
         entry = ui.TextInput(custom_id=f"answer-{n}", style=discord.TextStyle.paragraph,
                              max_length=600, required=not label.endswith("(optional)"))
@@ -134,7 +137,7 @@ application_lock = asyncio.Lock()
 
 def career_form(second=False):
     modal = ui.Modal(title="Trial Staff · Scenarios" if second else "Trial Staff · About you",
-                     custom_id=PREFIX + ("career:finish" if second else "career:start"))
+                     custom_id=guild_prefix() + ("career:finish" if second else "career:start"))
     for n in (range(4, 6) if second else range(4)):
         modal.add_item(ui.Label(text=QUESTIONS[n], component=ui.TextInput(
             custom_id=f"q{n}", style=discord.TextStyle.paragraph, max_length=480, required=True)))
@@ -158,7 +161,7 @@ def application_panel(owner, answers, status, reviewer=0):
     if status == "Draft":
         items.append(ui.ActionRow(button("Continue application", "career:continue", discord.ButtonStyle.primary)))
     elif status == "Awaiting review":
-        items.append(f"<@&{REVIEWERS}> · Use this channel for follow-up questions.")
+        items.append(f"<@&{guild_setting('REVIEWERS')}> · Use this channel for follow-up questions.")
         items.append(ui.ActionRow(button("Accept", "career:Accepted", discord.ButtonStyle.success),
                                   button("Deny", "career:Denied", discord.ButtonStyle.danger)))
     else:
@@ -167,11 +170,11 @@ def application_panel(owner, answers, status, reviewer=0):
 
 
 async def career_start(i):
-    if i.guild_id != GUILD_ID:
+    if i.guild_id != current_guild.get():
         return "Open the Careers panel to apply."
     answers = career_answers(i, range(4))
     guild = i.guild
-    role = guild.get_role(REVIEWERS)
+    role = guild.get_role(guild_setting('REVIEWERS'))
     if not role:
         return "The reviewer role is unavailable. Please contact Evoke staff."
     prefix = f"evoke-career/{i.user.id}/"
@@ -211,7 +214,7 @@ async def grant_accepted_roles(guild, owner, reviewer):
     except discord.NotFound:
         return "The applicant is no longer in this server."
     current = {role.id for role in member.roles}
-    missing = [guild.get_role(role_id) for role_id in ACCEPTANCE_ROLES if role_id not in current]
+    missing = [guild.get_role(role_id) for role_id in guild_setting('ACCEPTANCE_ROLES') if role_id not in current]
     if missing:
         if any(role and privileged_role(role) for role in missing) and not trusted_operator(guild, reviewer):
             return "Only the server owner or bot creator can grant a privileged acceptance role."
@@ -226,7 +229,10 @@ async def grant_accepted_roles(guild, owner, reviewer):
 
 
 async def private_review_channel(guild):
-    channel = await guild.fetch_channel(REVIEW_LOG)
+    destination = guild_setting('REVIEW_LOG')
+    if not destination:
+        raise ValueError('Staff applications are not configured for this server.')
+    channel = await guild.fetch_channel(destination)
     if not isinstance(channel, discord.TextChannel) or channel.permissions_for(guild.default_role).view_channel:
         raise ValueError("The application review destination must be a private text channel.")
     return channel
@@ -252,7 +258,7 @@ async def career_action(i, action):
                        allowed_mentions=discord.AllowedMentions.none())
         await ch.edit(topic=prefix + f"pending/{message_id}")
         return "Application submitted. Reviewers can reply in this channel."
-    if action not in ("Accepted", "Denied") or not any(r.id == REVIEWERS for r in i.user.roles):
+    if action not in ("Accepted", "Denied") or not any(r.id == guild_setting('REVIEWERS') for r in i.user.roles):
         return "Only the designated Evoke reviewer role can decide applications."
     if i.user.id == owner:
         return "Another reviewer must decide your application."
@@ -266,7 +272,7 @@ async def career_action(i, action):
     else:
         await ch.edit(topic=prefix + f"reviewing/{message_id}/{action}/{reviewer}")
     archive = await private_review_channel(i.guild)
-    if not isinstance(archive, discord.TextChannel) or archive.guild.id != GUILD_ID:
+    if not isinstance(archive, discord.TextChannel) or archive.guild.id != current_guild.get():
         return "Staff should check the reviewed-applications channel."
     if action == "Accepted":
         error = await grant_accepted_roles(i.guild, owner, reviewer)
@@ -320,11 +326,11 @@ async def send_dm_application(i):
     async with dm_review_lock:
         async for msg in dm.history(limit=None):
             ids = dm_buttons(msg) if msg.author.id == client.user.id else []
-            if any(x in (PREFIX + "applydm:first", PREFIX + "applydm:second") for x in ids) or (any(x.startswith(PREFIX + "applydm:") for x in ids) and any(
+            if any(x in (guild_prefix() + "applydm:first", guild_prefix() + "applydm:second") for x in ids) or (any(x.startswith(guild_prefix() + "applydm:") for x in ids) and any(
                 t == "# Trial Staff application submitted" for cmp in msg.components for t in component_text(cmp)
             )):
                 return f"Your application is already in your DMs. [Open application]({msg.jump_url})"
-            if msg.author.id == client.user.id and any(
+            if msg.author.id == client.user.id and current_guild.get() == GUILD_ID and any(
                 t == "# Trial Staff decision" for cmp in msg.components for t in component_text(cmp)
             ):
                 break
@@ -351,7 +357,7 @@ def review_view(owner, draft, answers, state="Pending", reviewer=None):
 
 
 def chat_form(action):
-    modal = ui.Modal(title="Application message", custom_id=PREFIX + action)
+    modal = ui.Modal(title="Application message", custom_id=guild_prefix() + action)
     modal.add_item(ui.Label(text="Your message", component=ui.TextInput(custom_id="body",
                            style=discord.TextStyle.paragraph, required=True, max_length=1500)))
     return modal
@@ -362,7 +368,7 @@ async def dm_application_action(i, action):
     verb = parts[1]
     if verb in ("first", "second"):
         modal = career_form(second=verb == "second")
-        modal.custom_id = PREFIX + f"applydm:save-{verb}:{i.message.id}"
+        modal.custom_id = guild_prefix() + f"applydm:save-{verb}:{i.message.id}"
         await i.response.send_modal(modal)
         return
     if verb == "reply":
@@ -370,11 +376,11 @@ async def dm_application_action(i, action):
         return
     await i.response.defer(thinking=True)
     async with dm_review_lock:
-        guild = client.get_guild(GUILD_ID)
+        guild = client.get_guild(current_guild.get())
         if verb == "send-reply":
             queue = await private_review_channel(guild)
             review = await queue.fetch_message(int(parts[2]))
-            if not any(x.startswith(PREFIX + f"reviewdm:contact:{i.user.id}:") for x in dm_buttons(review)):
+            if not any(x.startswith(guild_prefix() + f"reviewdm:contact:{i.user.id}:") for x in dm_buttons(review)):
                 raise ValueError("This application belongs to another member.")
             body = i.data["components"][0]["component"]["value"]
             await review.reply(view=panel("## Applicant reply", f"<@{i.user.id}>", body), file=upload(), mention_author=False)
@@ -382,7 +388,7 @@ async def dm_application_action(i, action):
         else:
             msg = await i.channel.fetch_message(int(parts[2]))
             stage = {"save-first": "first", "save-second": "second"}.get(verb)
-            if not stage or msg.author.id != client.user.id or PREFIX + "applydm:" + stage not in dm_buttons(msg):
+            if not stage or msg.author.id != client.user.id or guild_prefix() + "applydm:" + stage not in dm_buttons(msg):
                 raise ValueError("This step has already been completed.")
             if stage == "first":
                 answers = career_answers(i, range(4))
@@ -393,10 +399,10 @@ async def dm_application_action(i, action):
                 answers = saved_answers(msg) + career_answers(i, range(4, 6))
                 if len(answers) != 6:
                     raise ValueError("Your draft is missing answers. Please contact Evoke staff.")
-                queue = await guild.fetch_channel(REVIEW_LOG)
+                queue = await private_review_channel(guild)
                 existing = None
                 async for entry in queue.history(limit=None, after=msg.created_at):
-                    if entry.author.id == client.user.id and PREFIX + f"reviewdm:contact:{i.user.id}:{msg.id}" in dm_buttons(entry):
+                    if entry.author.id == client.user.id and guild_prefix() + f"reviewdm:contact:{i.user.id}:{msg.id}" in dm_buttons(entry):
                         existing = entry
                         break
                 review = existing or await queue.send(view=review_view(i.user.id, msg.id, answers), file=upload())
@@ -408,7 +414,7 @@ async def dm_application_action(i, action):
 
 
 async def review_dm_action(i, action):
-    if i.channel_id != REVIEW_LOG or not any(role.id == REVIEWERS for role in i.user.roles):
+    if i.channel_id != guild_setting('REVIEW_LOG') or not any(role.id == guild_setting('REVIEWERS') for role in i.user.roles):
         await i.response.send_message("Only Evoke application reviewers can do that.", ephemeral=True)
         return
     _, verb, owner_id, draft_id, *extra = action.split(":")
@@ -420,7 +426,7 @@ async def review_dm_action(i, action):
     async with dm_review_lock:
         if verb == "send":
             message = await i.channel.fetch_message(int(extra[0]))
-            if PREFIX + f"reviewdm:contact:{owner}:{draft}" not in dm_buttons(message):
+            if guild_prefix() + f"reviewdm:contact:{owner}:{draft}" not in dm_buttons(message):
                 raise ValueError("The application could not be verified.")
             body = i.data["components"][0]["component"]["value"]
             user = await client.fetch_user(owner)
@@ -429,7 +435,7 @@ async def review_dm_action(i, action):
             result = "Message delivered."
         else:
             message = await i.channel.fetch_message(i.message.id)
-            if PREFIX + action not in dm_buttons(message) or verb not in ("Accepted", "Denied", "retry"):
+            if guild_prefix() + action not in dm_buttons(message) or verb not in ("Accepted", "Denied", "retry"):
                 raise ValueError("This application already has a decision.")
             if i.user.id == owner:
                 raise ValueError("Another reviewer must decide your application.")
@@ -481,13 +487,13 @@ async def post_panel_command(message):
     if destination is None:
         return False
     guild = message.guild
-    if not (trusted_operator(guild, message.author.id) or any(r.id == STAFF for r in message.author.roles)):
+    if not (trusted_operator(guild, message.author.id) or any(r.id == guild_setting('STAFF') for r in message.author.roles)):
         await message.reply("Only Evoke staff or members with Manage Server can post panels.", nonce=f"reply:{message.id}", mention_author=False)
         return True
     target_id = {
-        GUIDELINES: RULES_CHANNEL, SOCIALS: SOCIALS_CHANNEL, SUPPORT: SUPPORT_PANEL_CHANNEL,
-        CAREERS: CAREERS_PANEL_CHANNEL, REQUIREMENTS: REQUIREMENTS_PANEL_CHANNEL,
-        "partners": PARTNER_CHANNEL, "voice": VOICE_PANEL_CHANNEL,
+        GUIDELINES: guild_setting('RULES_CHANNEL'), SOCIALS: guild_setting('SOCIALS_CHANNEL'), SUPPORT: guild_setting('SUPPORT_PANEL_CHANNEL'),
+        CAREERS: guild_setting('CAREERS_PANEL_CHANNEL'), REQUIREMENTS: guild_setting('REQUIREMENTS_PANEL_CHANNEL'),
+        "partners": guild_setting('PARTNER_CHANNEL'), "voice": guild_setting('VOICE_PANEL_CHANNEL'),
     }.get(destination)
     channel = guild.get_channel(target_id) if target_id else message.channel
     if not isinstance(channel, discord.TextChannel):
@@ -495,9 +501,8 @@ async def post_panel_command(message):
         return True
     async with publish_lock:
         if destination in ("partners", "voice"):
-            await activity_stats.initialize(guild)
             await setup_directory_panel(destination, channel)
-            if panel_locations.get(destination) != channel.id:
+            if guild.id == GUILD_ID and panel_locations.get(destination) != channel.id:
                 await activity_stats.storage.send(f"EVOKE-PANEL {destination} {channel.id}")
                 panel_locations[destination] = channel.id
         else:
@@ -516,13 +521,16 @@ async def publish_public_panel(channel, destination, *, nonce=None):
 
 
 async def setup_directory_panel(kind, channel):
+    storage = await guild_feature_storage(channel.guild)
     if kind == "partners":
-        partners.CHANNEL = channel.id
-        await partners.setup(channel.guild, activity_stats.storage, panel, upload)
+        feature = guild_feature(partners)
+        feature.CHANNEL = channel.id
+        await feature.setup(channel.guild, storage, panel, upload)
     else:
-        voice_rooms.PANEL = channel.id
-        voice_rooms.DEST = channel.category_id
-        await voice_rooms.setup(client, channel.guild, activity_stats.storage, upload)
+        feature = guild_feature(voice_rooms)
+        feature.PANEL = channel.id
+        feature.DEST = channel.category_id
+        await feature.setup(client, channel.guild, storage, upload)
 
 
 def public_panel(channel):
@@ -588,7 +596,7 @@ def topic(owner, claimant=0, status="open"):
 
 
 def ticket_data(channel):
-    if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD_ID:
+    if not isinstance(channel, discord.TextChannel) or channel.guild.id != current_guild.get():
         return None
     parts = (channel.topic or "").split("/")
     if len(parts) == 4 and parts[0] == "evoke-ticket" and all(x.isdecimal() for x in parts[1:3]):
@@ -600,12 +608,15 @@ def upload():
 
 
 async def open_ticket(i, key=None):
-    category = i.guild.get_channel(TICKET_CATEGORY)
+    category = i.guild.get_channel(guild_setting('TICKET_CATEGORY'))
     if not isinstance(category, discord.CategoryChannel):
         return "The configured ticket category is unavailable. Please let Evoke staff know."
-    role = i.guild.get_role(STAFF)
-    if i.guild_id != GUILD_ID or role is None:
-        log.error("Cannot open ticket: staff role %s available=%s in guild %s", STAFF, role is not None, i.guild_id)
+    transcripts = i.guild.get_channel(guild_setting("TRANSCRIPTS_CHANNEL"))
+    if not isinstance(transcripts, discord.TextChannel) or transcripts.permissions_for(i.guild.default_role).view_channel:
+        return "Configure a private transcript channel before opening tickets."
+    role = i.guild.get_role(guild_setting('STAFF'))
+    if i.guild_id != current_guild.get() or role is None:
+        log.error("Cannot open ticket: staff role %s available=%s in guild %s", guild_setting('STAFF'), role is not None, i.guild_id)
         return "The configured ticket staff role is unavailable. Please contact Evoke staff."
     async with ticket_lock:
         try:
@@ -646,10 +657,13 @@ def component_text(component):
 
 async def save_transcript(channel, reason, allow_partial=False):
     guild = channel.guild
-    staff = guild.get_role(STAFF)
+    staff = guild.get_role(guild_setting('STAFF'))
     if staff is None:
         raise RuntimeError("Ticket staff role is unavailable.")
-    destination = await guild.fetch_channel(TRANSCRIPTS_CHANNEL)
+    transcript_id = guild_setting("TRANSCRIPTS_CHANNEL")
+    if not transcript_id:
+        raise RuntimeError("Configure ticket transcripts before closing tickets.")
+    destination = await guild.fetch_channel(transcript_id)
     if not isinstance(destination, discord.TextChannel) or destination.id == channel.id:
         raise RuntimeError("Transcript destination must be a separate text channel.")
     if destination.permissions_for(guild.default_role).view_channel:
@@ -703,7 +717,7 @@ async def manage_ticket(i, action):
         if not data or data[2] != "open":
             return "This ticket is already closed or unavailable."
         owner, claimant, _ = data
-        staff = any(role.id == STAFF for role in i.user.roles)
+        staff = any(role.id == guild_setting('STAFF') for role in i.user.roles)
         if not staff and (action == "claim" or i.user.id != owner):
             return "Only Evoke staff can do that."
         if action == "claim":
@@ -739,25 +753,38 @@ def confirmation():
 
 async def on_interaction(i):
     cid = (i.data or {}).get("custom_id", "")
+    if cid.startswith((SETUP_PREFIX, GLOBALBAN_PREFIX)):
+        try:
+            if cid.startswith(SETUP_PREFIX):
+                await setup_interaction(i, cid[len(SETUP_PREFIX):])
+            else:
+                await confirm_globalban(i, cid[len(GLOBALBAN_PREFIX):])
+        except (discord.HTTPException, RuntimeError):
+            log.exception("Evoke control failed in guild %s", i.guild_id)
+            if i.response.is_done():
+                await i.edit_original_response(content="Evoke could not complete this action.")
+            else:
+                await i.response.send_message("Evoke could not complete this action.", ephemeral=True)
+        return
     if cid in ("evoke-raid:on", "evoke-raid:off"):
         await set_raid_protection(i, cid.rsplit(":", 1)[1])
         return
-    if i.guild_id == GUILD_ID and cid.startswith("partner:"):
-        await partners.handle(i, STAFF, panel)
+    if i.guild_id == current_guild.get() and cid.startswith("partner:"):
+        await guild_feature(partners).handle(i, guild_setting('STAFF'), panel)
         return
-    if i.guild_id == GUILD_ID and cid.startswith("evc:"):
-        await voice_rooms.handle(i)
+    if i.guild_id == current_guild.get() and cid.startswith("evc:"):
+        await guild_feature(voice_rooms).handle(i)
         return
     if i.guild_id == GUILD_ID and cid.startswith("evstats:"):
         await activity_stats.interaction(i)
         return
     if cid.startswith(TICKET_BUTTONS):
-        if i.guild_id != GUILD_ID:
+        if i.guild_id != current_guild.get():
             return
         action = cid[len(TICKET_BUTTONS):]
         if action == "close":
             data = ticket_data(i.channel)
-            authorized = data and (i.user.id == data[0] or any(r.id == STAFF for r in i.user.roles))
+            authorized = data and (i.user.id == data[0] or any(r.id == guild_setting('STAFF') for r in i.user.roles))
             if not authorized:
                 await i.response.send_message("Only the opener or Evoke staff can close this ticket.", ephemeral=True)
                 return
@@ -774,16 +801,16 @@ async def on_interaction(i):
                 await i.followup.send("Closure could not finish. Check transcript and channel permissions.", ephemeral=True)
             return
         return
-    if not cid.startswith(PREFIX):
+    if not cid.startswith(guild_prefix()):
         return
-    action = cid[len(PREFIX):]
+    action = cid[len(guild_prefix()):]
     if i.guild_id == GUILD_ID and action == "choose" and support_menu_paused():
         await i.response.send_message("The Support Tickets menu reopens at noon Central on December 2.", ephemeral=True)
         return
     staff_menu = (action == "choose" and i.data.get("values") == ["staff"])
-    start_dm = i.guild_id == GUILD_ID and (action == "career:apply" or staff_menu)
+    start_dm = i.guild_id == current_guild.get() and (action == "career:apply" or staff_menu)
     in_dm = i.guild_id is None and action.startswith("applydm:")
-    in_review = i.guild_id == GUILD_ID and action.startswith("reviewdm:")
+    in_review = i.guild_id == current_guild.get() and action.startswith("reviewdm:")
     if start_dm or in_dm or in_review:
         try:
             if start_dm:
@@ -804,15 +831,15 @@ async def on_interaction(i):
             else:
                 await i.response.send_message(feedback, ephemeral=bool(i.guild_id))
         return
-    if i.guild_id != GUILD_ID:
+    if i.guild_id != current_guild.get():
         return
-    if cid == PREFIX + "career:continue":
+    if cid == guild_prefix() + "career:continue":
         if not (getattr(i.channel, "topic", "") or "").startswith(f"evoke-career/{i.user.id}/draft/"):
             await i.response.send_message("Only the applicant can continue a draft.", ephemeral=True)
             return
         await i.response.send_modal(career_form(second=True))
         return
-    if cid == PREFIX + "choose":
+    if cid == guild_prefix() + "choose":
         choices = i.data.get("values", [])
         if choices and choices[0] in REQUESTS:
             await i.response.send_modal(request_form(choices[0]))
@@ -821,7 +848,7 @@ async def on_interaction(i):
         return
     await i.response.defer(ephemeral=True, thinking=True)
     try:
-        action = cid[len(PREFIX):]
+        action = cid[len(guild_prefix()):]
         if action.startswith("career:"):
             async with application_lock:
                 result = await career_action(i, action.split(":", 1)[1])
@@ -845,10 +872,10 @@ async def on_interaction(i):
 
 
 async def update_open_ticket_access():
-    guild = client.get_guild(GUILD_ID)
-    staff = guild.get_role(STAFF) if guild else None
+    guild = client.get_guild(current_guild.get())
+    staff = guild.get_role(guild_setting('STAFF')) if guild else None
     if staff is None:
-        log.error("Evoke staff role %s is unavailable", STAFF)
+        log.error("Evoke staff role %s is unavailable", guild_setting('STAFF'))
         return
     former = guild.get_role(FORMER_STAFF)
     access = discord.PermissionOverwrite(view_channel=True, send_messages=True,
@@ -856,7 +883,7 @@ async def update_open_ticket_access():
     async with ticket_lock:
         for channel in guild.text_channels:
             data = ticket_data(channel)
-            archive = channel.id == TRANSCRIPTS_CHANNEL and not channel.permissions_for(guild.default_role).view_channel
+            archive = channel.id == guild_setting('TRANSCRIPTS_CHANNEL') and not channel.permissions_for(guild.default_role).view_channel
             if not archive and (not data or data[2] != "open"):
                 continue
             try:
@@ -874,10 +901,10 @@ async def update_open_ticket_access():
                     ids = dm_buttons(message)
                     if TICKET_BUTTONS + "close" in ids:
                         break
-                    if PREFIX + "close" in ids:
+                    if guild_prefix() + "close" in ids:
                         view = ui.LayoutView.from_message(message)
                         for item in view.walk_children():
-                            if getattr(item, "custom_id", None) == PREFIX + "close":
+                            if getattr(item, "custom_id", None) == guild_prefix() + "close":
                                 item.custom_id = TICKET_BUTTONS + "close"
                         await message.edit(view=view, allowed_mentions=discord.AllowedMentions.none())
                         log.info("Updated close control in ticket %s", channel.id)
@@ -895,14 +922,14 @@ async def update_open_ticket_access():
 @tasks.loop(seconds=30)
 async def rotate_presence():
     await client.wait_until_ready()
-    guild = client.get_guild(GUILD_ID)
+    guild = client.get_guild(current_guild.get())
     if guild is None or guild.unavailable:
         return
     if rotate_presence.current_loop % 2 == 0:
         count = guild.member_count
         if count is None or not client.intents.members:
             try:
-                snapshot = await client.fetch_guild(GUILD_ID, with_counts=True)
+                snapshot = await client.fetch_guild(current_guild.get(), with_counts=True)
                 count = snapshot.approximate_member_count
             except discord.HTTPException:
                 log.warning("Could not refresh the Evoke member count")
@@ -920,7 +947,7 @@ async def rotate_presence():
 @tasks.loop(seconds=30)
 async def collect_activity():
     await client.wait_until_ready()
-    guild = client.get_guild(GUILD_ID)
+    guild = client.get_guild(current_guild.get())
     if not guild or guild.unavailable:
         activity_stats.voice_reset()
         return
@@ -934,10 +961,11 @@ async def collect_activity():
 
 
 async def on_voice_state_update(member, before, after):
-    if member.guild.id == GUILD_ID:
+    if member.guild.id == current_guild.get():
         await audit_voice(member, before, after)
-        activity_stats.voice_event(member, before, after)
-        await voice_rooms.voice_event(member, before, after)
+        if member.guild.id == GUILD_ID:
+            activity_stats.voice_event(member, before, after)
+        await guild_feature(voice_rooms).voice_event(member, before, after)
 
 
 async def on_disconnect():
@@ -948,7 +976,7 @@ async def on_disconnect():
 async def rotate_banners():
     global active_banner, profile_banner
     await client.wait_until_ready()
-    guild = client.get_guild(GUILD_ID)
+    guild = client.get_guild(current_guild.get())
     if guild is None:
         return
     async with publish_lock:
@@ -969,9 +997,9 @@ async def rotate_banners():
                 log.info("Evoke profile banner and avatar ready: %s / %s", selected.name, logo.name)
 
         destinations = {
-            GUIDELINES: RULES_CHANNEL, SOCIALS: SOCIALS_CHANNEL, SUPPORT: SUPPORT_PANEL_CHANNEL,
-            CAREERS: CAREERS_PANEL_CHANNEL, REQUIREMENTS: REQUIREMENTS_PANEL_CHANNEL,
-            "partners": PARTNER_CHANNEL, "voice": VOICE_PANEL_CHANNEL,
+            GUIDELINES: guild_setting('RULES_CHANNEL'), SOCIALS: guild_setting('SOCIALS_CHANNEL'), SUPPORT: guild_setting('SUPPORT_PANEL_CHANNEL'),
+            CAREERS: guild_setting('CAREERS_PANEL_CHANNEL'), REQUIREMENTS: guild_setting('REQUIREMENTS_PANEL_CHANNEL'),
+            "partners": guild_setting('PARTNER_CHANNEL'), "voice": guild_setting('VOICE_PANEL_CHANNEL'),
         }
         for kind, channel_id in destinations.items():
             refresh_key = (kind, support_menu_paused()) if kind == SUPPORT else kind
@@ -995,6 +1023,7 @@ async def rotate_banners():
 
 
 async def on_ready():
+    await load_guild_settings()
     if not rotate_banners.is_running():
         rotate_banners.start()
     if not collect_activity.is_running():
@@ -1002,26 +1031,26 @@ async def on_ready():
     if not rotate_presence.is_running():
         rotate_presence.start()
     async with publish_lock:
-        guild = client.get_guild(GUILD_ID)
+        guild = client.get_guild(current_guild.get())
         if guild and guild.me:
-            category = guild.get_channel(TICKET_CATEGORY)
-            log.info("Ticket category %s available=%s manage_channels=%s", TICKET_CATEGORY,
+            category = guild.get_channel(guild_setting('TICKET_CATEGORY'))
+            log.info("Ticket category %s available=%s manage_channels=%s", guild_setting('TICKET_CATEGORY'),
                      isinstance(category, discord.CategoryChannel),
                      bool(category and category.permissions_for(guild.me).manage_channels))
-            join_role = guild.get_role(JOIN_ROLE)
-            log.info("Join role %s assignable=%s", JOIN_ROLE,
+            join_role = guild.get_role(guild_setting('JOIN_ROLE'))
+            log.info("Join role %s assignable=%s", guild_setting('JOIN_ROLE'),
                      bool(join_role and guild.me.guild_permissions.manage_roles and join_role.is_assignable()))
-            target = guild.get_channel(WELCOME)
+            target = guild.get_channel(guild_setting('WELCOME'))
             log.info("Welcome configuration: member_events=%s send=%s fallback_join_messages=%s",
                      client.intents.members, bool(target and target.permissions_for(guild.me).send_messages),
                      bool(guild.system_channel and guild.system_channel_flags.join_notifications and guild.system_channel.permissions_for(guild.me).view_channel))
-            staff = guild.get_role(STAFF)
-            transcripts = guild.get_channel(TRANSCRIPTS_CHANNEL)
+            staff = guild.get_role(guild_setting('STAFF'))
+            transcripts = guild.get_channel(guild_setting('TRANSCRIPTS_CHANNEL'))
             if isinstance(transcripts, discord.TextChannel):
                 perms = transcripts.permissions_for(guild.me)
                 log.info("Ticket configuration staff=%s archive_attachments=%s",
                          bool(staff), perms.attach_files)
-            error = acceptance_role_error(guild, [guild.get_role(r) for r in ACCEPTANCE_ROLES])
+            error = acceptance_role_error(guild, [guild.get_role(r) for r in guild_setting('ACCEPTANCE_ROLES')])
             if error:
                 log.warning("Careers role configuration: %s", error)
             else:
@@ -1035,7 +1064,7 @@ async def on_ready():
                 if (record.author.id == client.user.id and len(fields) == 3 and fields[0] == "EVOKE-PANEL"
                         and fields[1] in ("partners", "voice") and fields[2].isdecimal()):
                     panel_locations[fields[1]] = int(fields[2])
-            rules_channel = guild.get_channel(RULES_CHANNEL)
+            rules_channel = guild.get_channel(guild_setting('RULES_CHANNEL'))
             if rules_channel:
                 try:
                     rules_message = await publish_public_panel(rules_channel, GUIDELINES)
@@ -1043,14 +1072,14 @@ async def on_ready():
                 except discord.HTTPException:
                     log.exception("Rules panel setup failed")
             try:
-                socials_channel = await guild.fetch_channel(SOCIALS_CHANNEL)
+                socials_channel = await guild.fetch_channel(guild_setting('SOCIALS_CHANNEL'))
                 if isinstance(socials_channel, discord.TextChannel):
                     socials_message = await publish_public_panel(socials_channel, SOCIALS)
                     log.info("Socials panel ready %s", socials_message.jump_url)
             except discord.HTTPException:
-                log.exception("Could not publish socials in %s", SOCIALS_CHANNEL)
-            for kind, channel_id in ((SUPPORT, SUPPORT_PANEL_CHANNEL), (CAREERS, CAREERS_PANEL_CHANNEL),
-                                     (REQUIREMENTS, REQUIREMENTS_PANEL_CHANNEL)):
+                log.exception("Could not publish socials in %s", guild_setting('SOCIALS_CHANNEL'))
+            for kind, channel_id in ((SUPPORT, guild_setting('SUPPORT_PANEL_CHANNEL')), (CAREERS, guild_setting('CAREERS_PANEL_CHANNEL')),
+                                     (REQUIREMENTS, guild_setting('REQUIREMENTS_PANEL_CHANNEL'))):
                 channel = guild.get_channel(channel_id)
                 if not isinstance(channel, discord.TextChannel):
                     log.warning("Panel destination %s unavailable for %s", channel_id, kind)
@@ -1060,7 +1089,7 @@ async def on_ready():
                     log.info("%s panel ready %s", kind.capitalize(), message.jump_url)
                 except discord.HTTPException:
                     log.exception("Could not publish %s in %s", kind, channel_id)
-            for name, channel_id in (("application review", REVIEW_LOG), ("transcripts", TRANSCRIPTS_CHANNEL)):
+            for name, channel_id in (("application review", guild_setting('REVIEW_LOG')), ("transcripts", guild_setting('TRANSCRIPTS_CHANNEL'))):
                 destination = guild.get_channel(channel_id)
                 if isinstance(destination, discord.TextChannel):
                     log.info("Evoke %s destination %s private=%s send=%s", name, channel_id,
@@ -1068,8 +1097,8 @@ async def on_ready():
                              destination.permissions_for(guild.me).send_messages)
                 else:
                     log.warning("Evoke %s destination %s unavailable", name, channel_id)
-            panel_locations["partners"] = PARTNER_CHANNEL
-            panel_locations["voice"] = VOICE_PANEL_CHANNEL
+            panel_locations["partners"] = guild_setting('PARTNER_CHANNEL')
+            panel_locations["voice"] = guild_setting('VOICE_PANEL_CHANNEL')
             for kind, channel_id in panel_locations.items():
                 channel = guild.get_channel(channel_id)
                 if channel:
@@ -1079,17 +1108,29 @@ async def on_ready():
                     except (discord.HTTPException, RuntimeError, ValueError):
                         log.exception("Could not restore %s panel", kind)
             log.info("Evoke panel commands ready in %s; reviewer=%s review_channel=%s", guild.id,
-                     bool(guild.get_role(REVIEWERS)), bool(guild.get_channel(REVIEW_LOG)))
+                     bool(guild.get_role(guild_setting('REVIEWERS'))), bool(guild.get_channel(guild_setting('REVIEW_LOG'))))
         else:
-            log.warning("Evoke Systems %s is not connected to guild %s", client.user.id, GUILD_ID)
-    audit_channel = client.get_channel(AUDIT_CHANNEL)
-    if isinstance(audit_channel, discord.TextChannel) and audit_channel.guild.id == GUILD_ID:
-        audit_log.info("Audit destination %s public=%s send=%s", AUDIT_CHANNEL,
+            log.warning("Evoke Systems %s is not connected to guild %s", client.user.id, current_guild.get())
+    audit_channel = client.get_channel(guild_setting('AUDIT_CHANNEL'))
+    if isinstance(audit_channel, discord.TextChannel) and audit_channel.guild.id == current_guild.get():
+        audit_log.info("Audit destination %s public=%s send=%s", guild_setting('AUDIT_CHANNEL'),
                        audit_channel.permissions_for(audit_channel.guild.default_role).view_channel,
                        audit_channel.permissions_for(audit_channel.guild.me).send_messages)
     else:
-        audit_log.warning("Audit channel %s unavailable", AUDIT_CHANNEL)
-    guild = client.get_guild(GUILD_ID)
+        audit_log.warning("Audit channel %s unavailable", guild_setting('AUDIT_CHANNEL'))
+    for guild_id in EVOKE_GUILDS - {GUILD_ID}:
+        linked_guild = client.get_guild(guild_id)
+        if linked_guild is None:
+            log.info("Evoke is not installed in linked guild %s", guild_id)
+            continue
+        scope = current_guild.set(guild_id)
+        try:
+            if guild_overrides.get(guild_id):
+                await publish_configured_panels(linked_guild)
+        finally:
+            current_guild.reset(scope)
+        log.info("Evoke setup commands available in linked guild %s", guild_id)
+    guild = client.get_guild(current_guild.get())
     if guild and guild.me:
         audit_log.info("Discord audit-log permission=%s", guild.me.guild_permissions.view_audit_log)
     log.info("Connected as %s", client.user)
@@ -1098,18 +1139,22 @@ async def on_ready():
 def welcome_panel(member, count):
     view = ui.LayoutView(timeout=None)
     count_label = f"Members: {count:,}" if count is not None else "Members"
-    view.add_item(ui.Container(
-        ui.TextDisplay(f"Welcome {member.mention} to **Evoke Esports™**! "
-                       "Read the server rules to get started."),
-        ui.ActionRow(ui.Button(label=count_label, disabled=True, custom_id="evoke:member-count"),
-                     ui.Button(label="Server Rules", emoji="📋", url=f"https://discord.com/channels/{member.guild.id}/{RULES_CHANNEL}"))))
+    buttons = [ui.Button(label=count_label, disabled=True, custom_id="evoke:member-count")]
+    rules_id = guild_setting("RULES_CHANNEL")
+    if rules_id:
+        buttons.append(ui.Button(label="Server Rules", emoji="📋",
+                                 url=f"https://discord.com/channels/{member.guild.id}/{rules_id}"))
+    view.add_item(ui.Container(ui.TextDisplay(f"Welcome {member.mention} to **{member.guild.name}**!"),
+                               ui.ActionRow(*buttons)))
     return view
 
 
 async def greet(member, count):
-    channel = member.guild.get_channel(WELCOME)
+    channel = member.guild.get_channel(guild_setting('WELCOME'))
     if not isinstance(channel, discord.TextChannel):
-        log.error("Welcome channel %s unavailable", WELCOME)
+        if not guild_setting("WELCOME"):
+            return
+        log.error("Welcome channel %s unavailable", guild_setting('WELCOME'))
         return
     joined = member.joined_at.isoformat() if member.joined_at else "recent"
     nonce = hashlib.blake2s(f"welcome/{member.guild.id}/{member.id}/{joined}".encode(), digest_size=12).hexdigest()
@@ -1118,7 +1163,7 @@ async def greet(member, count):
 
 
 async def clean_recent_welcomes(guild):
-    channel = guild.get_channel(WELCOME)
+    channel = guild.get_channel(guild_setting('WELCOME'))
     if not isinstance(channel, discord.TextChannel):
         return
     cutoff = discord.utils.utcnow() - timedelta(hours=1)
@@ -1240,6 +1285,8 @@ async def load_raid_setting(guild):
 
 
 async def raid_protection_active(guild):
+    if guild.id != GUILD_ID:
+        return False
     try:
         await load_raid_setting(guild)
     except (discord.HTTPException, RuntimeError):
@@ -1359,24 +1406,24 @@ async def protect_audit_action(entry):
 
 async def assign_join_role(member):
     guild = member.guild
-    role = guild.get_role(JOIN_ROLE)
+    role = guild.get_role(guild_setting('JOIN_ROLE'))
     if role is None:
-        log.error("Join role %s is missing", JOIN_ROLE)
+        log.error("Join role %s is missing", guild_setting('JOIN_ROLE'))
         return
     if role in member.roles or privileged_role(role):
         return
     try:
         await member.add_roles(role, reason="Evoke member joined")
     except discord.HTTPException:
-        log.exception("Could not assign join role %s to member %s", JOIN_ROLE, member.id)
+        log.exception("Could not assign join role %s to member %s", guild_setting('JOIN_ROLE'), member.id)
 
 
 async def on_member_join(member):
-    if member.guild.id == GUILD_ID:
+    if member.guild.id == current_guild.get():
         await protect_join(member)
     await audit_event(member.guild.id, "Member joined", f"<@{member.id}> · `{member.id}`")
-    if member.guild.id == GUILD_ID:
-        if member.guild.get_role(JOIN_ROLE):
+    if member.guild.id == current_guild.get():
+        if member.guild.get_role(guild_setting('JOIN_ROLE')):
             await assign_join_role(member)
         await greet(member, member.guild.member_count)
 
@@ -1386,12 +1433,12 @@ processed_commands = {}
 
 def is_text_command(content):
     normalized = content.strip().lower()
-    if normalized in PANEL_COMMANDS or normalized in (".addpartner", ".raidprotect"):
+    if normalized in PANEL_COMMANDS or normalized in (".addpartner", ".raidprotect", ".setup"):
         return True
     parts = normalized.split(maxsplit=1)
     if not parts:
         return False
-    if parts[0] == ".say":
+    if parts[0] in (".say", ".globalban"):
         return True
     if not content.startswith("."):
         return False
@@ -1401,9 +1448,9 @@ def is_text_command(content):
 
 
 async def claim_text_command(message):
-    await activity_stats.initialize(message.guild)
+    await activity_stats.initialize(client.get_guild(GUILD_ID))
     storage = activity_stats.storage
-    if storage is None or storage.permissions_for(message.guild.default_role).view_channel:
+    if storage is None or storage.permissions_for(storage.guild.default_role).view_channel:
         raise RuntimeError("The private command coordination channel is unavailable.")
     claim = f"EVOKE-COMMAND {uuid4().hex}"
     # Discord returns the existing message when the same bot reuses an enforced nonce.
@@ -1419,8 +1466,18 @@ async def dispatch_text_command(message):
     if await post_panel_command(message):
         return
     command = message.content.strip().split(maxsplit=1)
+    if command[0].lower() == ".globalban":
+        await globalban_command(message, command)
+        return
+    if message.content.strip().lower() == ".setup":
+        if not trusted_operator(message.guild, message.author.id):
+            await message.reply("Only the server owner or bot creator can use .setup.", mention_author=False)
+            return
+        await message.channel.send(view=setup_panel(), file=upload(), nonce=f"setup:{message.id}",
+                                   allowed_mentions=discord.AllowedMentions.none())
+        return
     if message.content.strip().lower() == ".raidprotect":
-        if message.author.id not in RAID_BYPASS_USERS:
+        if message.guild.id != GUILD_ID or message.author.id not in RAID_BYPASS_USERS:
             await message.reply("You cannot use .raidprotect.", nonce=f"reply:{message.id}", mention_author=False)
             return
         await load_raid_setting(message.guild)
@@ -1428,7 +1485,7 @@ async def dispatch_text_command(message):
         return
     if command[0].lower() == ".say":
         if not (trusted_operator(message.guild, message.author.id)
-                or any(role.id == STAFF for role in message.author.roles)):
+                or any(role.id == guild_setting('STAFF') for role in message.author.roles)):
             await message.reply("Only Evoke staff, the server owner, or the bot creator can use .say.",
                                 nonce=f"reply:{message.id}", mention_author=False)
         elif len(command) == 1:
@@ -1437,14 +1494,14 @@ async def dispatch_text_command(message):
             await message.channel.send(command[1], nonce=str(message.id),
                                        allowed_mentions=discord.AllowedMentions.none())
     elif message.content.strip().lower() == ".addpartner":
-        await partners.command(message, STAFF)
+        await guild_feature(partners).command(message, guild_setting('STAFF'))
     else:
         await handle_command(message, trusted=raid_exempt(message.author),
                              protected_ids={message.guild.owner_id, client.creator_id})
 
 
 async def on_message(message):
-    guild_message = message.guild and message.guild.id == GUILD_ID and not message.author.bot
+    guild_message = message.guild and message.guild.id == current_guild.get() and not message.author.bot
     recognized = guild_message and is_text_command(message.content)
     if recognized:
         now = monotonic()
@@ -1462,7 +1519,8 @@ async def on_message(message):
     if blocked:
         return
     if guild_message:
-        await activity_stats.message_event(message)
+        if message.guild.id == GUILD_ID:
+            await activity_stats.message_event(message)
         if recognized:
             try:
                 if not await claim_text_command(message):
@@ -1480,10 +1538,10 @@ async def on_message(message):
             except discord.HTTPException:
                 log.warning("Could not delete command %s in channel %s", message.id, message.channel.id)
             return
-    if (not client.intents.members and message.guild and message.guild.get_channel(WELCOME)
+    if (not client.intents.members and message.guild and message.guild.get_channel(guild_setting('WELCOME'))
             and message.type == discord.MessageType.new_member):
         member = message.author if isinstance(message.author, discord.Member) else await message.guild.fetch_member(message.author.id)
-        if message.guild.get_role(JOIN_ROLE):
+        if message.guild.get_role(guild_setting('JOIN_ROLE')):
             await assign_join_role(member)
         snapshot = await client.fetch_guild(message.guild.id, with_counts=True)
         await greet(member, snapshot.approximate_member_count)
@@ -1511,9 +1569,9 @@ def audit_display_text(guild, text):
 
 
 async def audit_event(guild_id, title, details):
-    if guild_id != GUILD_ID:
+    if guild_id != current_guild.get():
         return
-    channel = client.get_channel(AUDIT_CHANNEL)
+    channel = client.get_channel(guild_setting('AUDIT_CHANNEL'))
     if not isinstance(channel, discord.TextChannel) or channel.guild.id != guild_id:
         return
     if channel.permissions_for(channel.guild.default_role).view_channel:
@@ -1541,14 +1599,14 @@ def audit_content(message):
 
 
 async def audit_message(message):
-    if message.guild and message.guild.id == GUILD_ID and not message.author.bot and message.channel.id != AUDIT_CHANNEL:
+    if message.guild and message.guild.id == current_guild.get() and not message.author.bot and message.channel.id != guild_setting('AUDIT_CHANNEL'):
         await audit_event(message.guild.id, "Message sent",
                           f"<@{message.author.id}> in {message.channel.mention}\n"
                           f"[Open message]({message.jump_url})\n{audit_content(message)}")
 
 
 async def on_raw_message_delete(event):
-    if event.guild_id != GUILD_ID or event.channel_id == AUDIT_CHANNEL:
+    if event.guild_id != current_guild.get() or event.channel_id == guild_setting('AUDIT_CHANNEL'):
         return
     msg = event.cached_message
     if msg and msg.author.bot:
@@ -1560,19 +1618,19 @@ async def on_raw_message_delete(event):
 
 
 async def on_raw_bulk_message_delete(event):
-    if event.channel_id != AUDIT_CHANNEL:
+    if event.guild_id in EVOKE_GUILDS and event.channel_id != guild_setting('AUDIT_CHANNEL'):
         await audit_event(event.guild_id, "Messages bulk deleted",
                           f"{len(event.message_ids)} messages removed from <#{event.channel_id}>.")
 
 
 async def on_raw_message_edit(event):
-    if event.guild_id != GUILD_ID or event.channel_id == AUDIT_CHANNEL:
+    if event.guild_id != current_guild.get() or event.channel_id == guild_setting('AUDIT_CHANNEL'):
         return
     author = event.data.get("author") or {}
     before = event.cached_message
     if "edited_timestamp" not in event.data or author.get("bot") or (before and before.author.bot):
         return
-    details = f"Channel <#{event.channel_id}> · [Open message](https://discord.com/channels/{GUILD_ID}/{event.channel_id}/{event.message_id})"
+    details = f"Channel <#{event.channel_id}> · [Open message](https://discord.com/channels/{current_guild.get()}/{event.channel_id}/{event.message_id})"
     if before:
         details += f"\nAuthor <@{before.author.id}>"
         if audit_content_visible(before):
@@ -1590,7 +1648,7 @@ async def on_member_remove(member):
 
 
 async def on_member_update(before, after):
-    if after.guild.id != GUILD_ID:
+    if after.guild.id != current_guild.get():
         return
     added = sorted(set(after.roles) - set(before.roles), key=lambda role: role.id)
     removed = sorted(set(before.roles) - set(after.roles), key=lambda role: role.id)
@@ -1622,7 +1680,7 @@ def audit_change_value(value):
 
 
 async def on_audit_log_entry_create(entry):
-    if entry.guild.id != GUILD_ID:
+    if entry.guild.id != current_guild.get():
         return
     await protect_audit_action(entry)
     action = entry.action.name
@@ -1760,16 +1818,288 @@ class EvokeClient(discord.Client):
         self.creator_id = info.team.owner_id if info.team else info.owner.id
         log.info("Raid protection enabled; bot creator resolved=%s", bool(self.creator_id))
         tree = discord.app_commands.CommandTree(self)
-        guild = discord.Object(id=GUILD_ID)
+        guild = discord.Object(id=current_guild.get())
         tree.command(name="membercount", description="Show the server member count and boost level.",
                      guild=guild)(membercount)
         try:
             commands = await tree.sync(guild=guild)
         except discord.HTTPException:
-            log.exception("Could not register /membercount in guild %s", GUILD_ID)
+            log.exception("Could not register /membercount in guild %s", current_guild.get())
         else:
             log.info("Registered slash commands in guild %s: %s",
-                     GUILD_ID, ", ".join(command.name for command in commands))
+                     current_guild.get(), ", ".join(command.name for command in commands))
+
+
+EVOKE_GUILDS = {GUILD_ID, 1577468121336254497, 1577467614635233302}
+current_guild = ContextVar("current_guild", default=GUILD_ID)
+guild_overrides = {}
+guild_feature_instances = {}
+settings_loaded = False
+settings_lock = asyncio.Lock()
+SETUP_SECTIONS = {
+    "tickets": (("SUPPORT_PANEL_CHANNEL", "Support panel channel"), ("TICKET_CATEGORY", "Ticket category"),
+                ("TRANSCRIPTS_CHANNEL", "Private transcripts channel"), ("STAFF", "Staff role")),
+    "panels": (("PARTNER_CHANNEL", "Partner panel channel"), ("VOICE_PANEL_CHANNEL", "Voice panel channel"),
+               ("REQUIREMENTS_PANEL_CHANNEL", "Requirements panel channel"),
+               ("RULES_CHANNEL", "Rules channel"), ("SOCIALS_CHANNEL", "Socials channel")),
+    "careers": (("CAREERS_PANEL_CHANNEL", "Careers panel channel"), ("REVIEW_LOG", "Private review channel"),
+                ("REVIEWERS", "Reviewer role"), ("ACCEPTANCE_ROLES", "Accepted role IDs, comma separated")),
+    "welcome": (("WELCOME", "Welcome channel"), ("JOIN_ROLE", "Join role"),
+                ("AUDIT_CHANNEL", "Private audit logs channel")),
+}
+ROLE_FIELDS = {"STAFF", "JOIN_ROLE", "REVIEWERS", "ACCEPTANCE_ROLES"}
+PRIVATE_FIELDS = {"REVIEW_LOG", "TRANSCRIPTS_CHANNEL", "AUDIT_CHANNEL"}
+SETUP_PREFIX = "evoke-setup:"
+GLOBALBAN_PREFIX = "evoke-globalban:"
+
+
+def guild_prefix():
+    return f"evoke:{current_guild.get()}:"
+
+
+def guild_setting(key):
+    guild_id = current_guild.get()
+    fallback = globals()[key] if guild_id == GUILD_ID else (() if key == "ACCEPTANCE_ROLES" else 0)
+    return guild_overrides.get(guild_id, {}).get(key, fallback)
+
+
+async def load_guild_settings():
+    global settings_loaded
+    if settings_loaded:
+        return
+    async with settings_lock:
+        if settings_loaded:
+            return
+        home = client.get_guild(GUILD_ID)
+        if home is None:
+            raise RuntimeError("The main Evoke server is unavailable.")
+        await activity_stats.initialize(home)
+        async for msg in activity_stats.storage.history(limit=None, oldest_first=True):
+            if msg.author.id != client.user.id or not msg.content.startswith("EVOKE-SETUP "):
+                continue
+            _, guild_id, payload = msg.content.split(" ", 2)
+            if guild_id.isdecimal() and int(guild_id) in EVOKE_GUILDS:
+                guild_overrides[int(guild_id)] = json.loads(payload)
+        settings_loaded = True
+
+
+def guild_feature(module):
+    guild_id = current_guild.get()
+    if guild_id == GUILD_ID:
+        return module
+    key = (module.__name__, guild_id)
+    if key not in guild_feature_instances:
+        spec = importlib.util.spec_from_file_location(f"{module.__name__}_{guild_id}", module.__file__)
+        feature = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(feature)
+        guild_feature_instances[key] = feature
+    return guild_feature_instances[key]
+
+
+async def guild_feature_storage(guild):
+    if guild.id == GUILD_ID:
+        await activity_stats.initialize(guild)
+        return activity_stats.storage
+    storage = discord.utils.get(guild.text_channels, name="evoke-private-state")
+    if storage is None:
+        storage = await guild.create_text_channel("evoke-private-state", overwrites={
+            guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            guild.me: discord.PermissionOverwrite(view_channel=True, read_message_history=True, send_messages=True),
+        }, reason="Evoke partner and voice state")
+    if storage.permissions_for(guild.default_role).view_channel:
+        raise ValueError("Evoke state storage must be private.")
+    return storage
+
+
+def setup_panel():
+    items = ["# Evoke Server Setup", "Choose a section to set this server's channels and roles. "
+             "After saving, use **Publish panels** to post or refresh its configured panels."]
+    for fields in SETUP_SECTIONS.values():
+        items.append("\n".join(f"**{label}** · "
+                     + (", ".join(f"<@&{role}>" for role in guild_setting(key)) or "Not set"
+                        if key == "ACCEPTANCE_ROLES" else
+                        (f"<@&{guild_setting(key)}>" if key in ROLE_FIELDS else f"<#{guild_setting(key)}>")
+                        if guild_setting(key) else "Not set")
+                     for key, label in fields))
+    items.append(ui.ActionRow(*(ui.Button(label=label, custom_id=SETUP_PREFIX + key)
+        for key, label in (("tickets", "Tickets"), ("panels", "Panels"), ("careers", "Careers"),
+                           ("welcome", "Welcome & Logs"), ("publish", "Publish panels")))))
+    return panel(*items)
+
+
+def setup_value(guild, key, raw):
+    values = [item.strip() for item in raw.split(",")] if raw else []
+    if key != "ACCEPTANCE_ROLES" and len(values) > 1:
+        raise ValueError("Enter one Discord ID for each setting.")
+    if len(values) > 10 or any(not item.isdecimal() or not 16 <= len(item) <= 20 for item in values):
+        raise ValueError("Enter numeric Discord IDs from this server.")
+    ids = [int(item) for item in values]
+    for identifier in ids:
+        if key in ROLE_FIELDS:
+            role = guild.get_role(identifier)
+            if role is None or role.is_default() or role.managed:
+                raise ValueError(f"Role {identifier} cannot be configured.")
+            if key in ("JOIN_ROLE", "ACCEPTANCE_ROLES") and not role.is_assignable():
+                raise ValueError(f"The bot cannot assign role {identifier}.")
+            if key == "JOIN_ROLE" and privileged_role(role):
+                raise ValueError("The join role cannot grant dangerous permissions.")
+        else:
+            channel = guild.get_channel(identifier)
+            expected = discord.CategoryChannel if key == "TICKET_CATEGORY" else discord.TextChannel
+            if not isinstance(channel, expected):
+                raise ValueError(f"Channel or category {identifier} is unavailable in this server.")
+            if key in PRIVATE_FIELDS and channel.permissions_for(guild.default_role).view_channel:
+                raise ValueError(f"Channel {identifier} must be private.")
+    return ids if key == "ACCEPTANCE_ROLES" else (ids[0] if ids else 0)
+
+
+async def publish_configured_panels(guild):
+    destinations = {GUIDELINES: "RULES_CHANNEL", SOCIALS: "SOCIALS_CHANNEL", SUPPORT: "SUPPORT_PANEL_CHANNEL",
+                    CAREERS: "CAREERS_PANEL_CHANNEL", REQUIREMENTS: "REQUIREMENTS_PANEL_CHANNEL",
+                    "partners": "PARTNER_CHANNEL", "voice": "VOICE_PANEL_CHANNEL"}
+    published, failed = [], []
+    async with publish_lock:
+        for kind, setting in destinations.items():
+            channel = guild.get_channel(guild_setting(setting))
+            if not isinstance(channel, discord.TextChannel):
+                continue
+            try:
+                if kind in ("partners", "voice"):
+                    await setup_directory_panel(kind, channel)
+                else:
+                    await publish_public_panel(channel, kind, nonce=f"ep:{channel.id}")
+            except (discord.HTTPException, RuntimeError, ValueError):
+                log.exception("Could not publish %s in guild %s", kind, guild.id)
+                failed.append(kind)
+            else:
+                published.append(kind)
+    return published, failed
+
+
+async def setup_interaction(i, action):
+    if i.guild is None or i.guild_id not in EVOKE_GUILDS or not trusted_operator(i.guild, i.user.id):
+        await i.response.send_message("Only the server owner or bot creator can configure this server.", ephemeral=True)
+        return
+    section = action.removeprefix("save:")
+    if action == "publish":
+        await i.response.defer(ephemeral=True, thinking=True)
+        published, failed = await publish_configured_panels(i.guild)
+        await i.edit_original_response(content="Published: " + (", ".join(published) or "none")
+                                       + (f"\nFailed: {', '.join(failed)}" if failed else ""))
+    elif section in SETUP_SECTIONS and action == section:
+        modal = ui.Modal(title="Evoke " + section.title(), custom_id=SETUP_PREFIX + "save:" + section)
+        for key, label in SETUP_SECTIONS[section]:
+            value = guild_setting(key)
+            default = ", ".join(map(str, value)) if isinstance(value, (list, tuple)) else str(value or "")
+            modal.add_item(ui.Label(text=label, component=ui.TextInput(
+                custom_id=key, default=default, required=False, max_length=230)))
+        await i.response.send_modal(modal)
+    elif section in SETUP_SECTIONS:
+        try:
+            inputs = {row["component"]["custom_id"]: row["component"]["value"].strip()
+                      for row in i.data["components"]}
+            updated = {key: setup_value(i.guild, key, inputs[key]) for key, _ in SETUP_SECTIONS[section]}
+        except (KeyError, ValueError) as error:
+            await i.response.send_message(str(error), ephemeral=True)
+            return
+        await i.response.defer(ephemeral=True, thinking=True)
+        async with settings_lock:
+            config = {**guild_overrides.get(i.guild_id, {}), **updated}
+            await activity_stats.storage.send(f"EVOKE-SETUP {i.guild_id} {json.dumps(config)}",
+                                             nonce=f"cfg:{i.id}", silent=True)
+            guild_overrides[i.guild_id] = config
+        if i.message:
+            try:
+                await i.message.edit(view=setup_panel(), attachments=[upload()])
+            except discord.HTTPException:
+                log.exception("Could not refresh Evoke setup panel")
+        await i.edit_original_response(content="Saved. Use **Publish panels** to apply channel changes to panels.")
+
+
+async def globalban_command(message, parts):
+    if message.author.id not in RAID_BYPASS_USERS:
+        await message.reply("Only the two designated Evoke operators can use .globalban.", mention_author=False)
+        return
+    target = re.fullmatch(r"(?:<@!?(\d{16,20})>|(\d{16,20}))", parts[1]) if len(parts) == 2 else None
+    if not target:
+        await message.reply("Usage: `.globalban <user ID or mention>`", mention_author=False)
+        return
+    user_id = int(target.group(1) or target.group(2))
+    if user_id in RAID_BYPASS_USERS | {client.user.id, client.creator_id, *(guild.owner_id for guild in client.guilds)}:
+        await message.reply("That account is protected from global bans.", mention_author=False)
+        return
+    cutoff = int(discord.utils.utcnow().timestamp()) + 300
+    view = panel("# Confirm global ban",
+                 f"Ban user `{user_id}` from all {len(client.guilds)} servers Evoke is in? "
+                 "This confirmation expires after five minutes.",
+                 ui.ActionRow(ui.Button(label="Confirm global ban", style=discord.ButtonStyle.danger,
+                     custom_id=f"{GLOBALBAN_PREFIX}{message.author.id}:{user_id}:{cutoff}")))
+    await message.channel.send(view=view, file=upload(), nonce=f"global:{message.id}",
+                               allowed_mentions=discord.AllowedMentions.none())
+
+
+async def confirm_globalban(i, action):
+    fields = action.split(":")
+    if (i.guild_id not in EVOKE_GUILDS or i.user.id not in RAID_BYPASS_USERS
+            or len(fields) != 3 or not all(field.isdecimal() for field in fields)
+            or int(fields[0]) != i.user.id or int(fields[2]) < discord.utils.utcnow().timestamp()):
+        await i.response.send_message("This confirmation is unavailable or expired.", ephemeral=True)
+        return
+    target_id = int(fields[1])
+    if target_id in RAID_BYPASS_USERS | {client.user.id, client.creator_id, *(guild.owner_id for guild in client.guilds)}:
+        await i.response.send_message("That account is protected from global bans.", ephemeral=True)
+        return
+    await i.response.defer(ephemeral=True, thinking=True)
+    claim = uuid4().hex
+    receipt = await activity_stats.storage.send(claim, nonce=f"gban:{i.message.id}", silent=True)
+    if receipt.content != claim:
+        await i.edit_original_response(content="This global ban was already submitted.")
+        return
+    await receipt.delete(delay=300)
+    results = []
+    for guild in tuple(client.guilds):
+        try:
+            await guild.ban(discord.Object(id=target_id), delete_message_seconds=0,
+                            reason=f"Evoke global ban confirmed by {i.user.id}")
+        except discord.Forbidden:
+            result = "Denied by Discord permissions or role hierarchy"
+        except discord.HTTPException as error:
+            result = f"Failed (HTTP {error.status}, code {error.code})"
+        else:
+            result = "Ban applied"
+        results.append(f"`{guild.id}` · {discord.utils.escape_markdown(guild.name)} · {result}")
+    report = f"Global ban for `{target_id}`\n" + "\n".join(results)
+    if len(report) <= 2000:
+        await i.edit_original_response(content=report, allowed_mentions=discord.AllowedMentions.none())
+    else:
+        await i.edit_original_response(content=f"Global ban results for `{target_id}`.",
+            attachments=[discord.File(io.BytesIO(report.encode()), filename="global-ban-results.txt")])
+    await audit_event(i.guild_id, "Global ban", f"<@{i.user.id}>\n{report}")
+
+
+def scoped_event(event):
+    @wraps(event)
+    async def wrapped(*args):
+        first = args[0] if args else None
+        guild = getattr(first, "guild", None)
+        if isinstance(first, discord.Guild):
+            guild = first
+        guild_id = getattr(first, "guild_id", None) or getattr(guild, "id", None)
+        if guild_id is None and isinstance(first, discord.Interaction):
+            cid = (first.data or {}).get("custom_id", "")
+            prefix = re.match(r"evoke:(\d+):", cid)
+            if prefix:
+                guild_id = int(prefix[1])
+        if guild_id is not None and guild_id not in EVOKE_GUILDS:
+            return
+        token = current_guild.set(guild_id or GUILD_ID)
+        try:
+            if guild_id is not None and not settings_loaded:
+                await load_guild_settings()
+            return await event(*args)
+        finally:
+            current_guild.reset(token)
+    return wrapped
 
 
 async def main():
@@ -1793,7 +2123,7 @@ async def main():
                   on_guild_role_create, on_guild_role_delete, on_guild_role_update,
                   on_guild_channel_create, on_guild_channel_delete, on_guild_channel_update,
                   on_audit_log_entry_create):
-        client.event(event)
+        client.event(scoped_event(event))
     app = web.Application()
     app.router.add_get("/", health)
     app.router.add_get("/health", health)
