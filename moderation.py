@@ -175,22 +175,21 @@ async def handle_command(msg, *, trusted=False, protected_ids=()):
         return
     name, _, tail = msg.content.strip()[1:].partition(" ")
     cmd = ALIASES.get(name.lower(), name.lower())
+    response_nonce = f"mod:{msg.id}"
     if cmd == "afk":
         key = (msg.guild.id, msg.author.id)
         if key in afk:
             del afk[key]
-            await msg.channel.send(f"✅ Welcome back {msg.author.mention}, AFK cleared.", delete_after=10)
+            await msg.channel.send(f"✅ Welcome back {msg.author.mention}, AFK cleared.", nonce=response_nonce, delete_after=10)
         else:
             since = int(msg.created_at.timestamp())
             reason = discord.utils.escape_markdown(tail.strip()[:300] or "Away from keyboard")
             afk[key] = (since, reason)
             await msg.channel.send(view=card("AFK Enabled", f"👤 **Member:** {msg.author.mention}\n"
-                f"🔗 **Reason:** {reason}\n⏱️ **Since:** <t:{since}:R>\n-# Run .afk again to return."), delete_after=10)
-        if msg.channel.permissions_for(msg.guild.me).manage_messages:
-            await msg.delete(delay=10)
+                f"🔗 **Reason:** {reason}\n⏱️ **Since:** <t:{since}:R>\n-# Run .afk again to return."), nonce=response_nonce, delete_after=10)
         return
     if cmd == "modcommands":
-        await msg.channel.send(view=card("Evoke commands", HELP))
+        await msg.channel.send(view=card("Evoke commands", HELP), nonce=response_nonce)
         return
     if cmd not in PERMISSION:
         return
@@ -210,4 +209,4 @@ async def handle_command(msg, *, trusted=False, protected_ids=()):
     except discord.HTTPException:
         log.exception("Discord rejected moderation command %s", cmd)
         response = "Discord could not complete that action."
-    await msg.channel.send(response, allowed_mentions=discord.AllowedMentions.none())
+    await msg.channel.send(response, nonce=response_nonce, allowed_mentions=discord.AllowedMentions.none())
