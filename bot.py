@@ -19,7 +19,7 @@ import discord
 from aiohttp import web
 from discord import ui
 from discord.ext import tasks
-from moderation import handle_command
+from moderation import ALIASES as MODERATION_ALIASES, PERMISSION as MODERATION_COMMANDS, handle_command
 import activity_stats
 import partners
 import voice_rooms
@@ -1304,45 +1304,81 @@ async def on_member_join(member):
         await greet(member, member.guild.member_count)
 
 
+processed_commands = {}
+
+
+def is_text_command(content):
+    normalized = content.strip().lower()
+    if normalized in PANEL_COMMANDS or normalized == ".addpartner":
+        return True
+    parts = normalized.split(maxsplit=1)
+    if not parts:
+        return False
+    if parts[0] == ".say":
+        return True
+    if not content.startswith("."):
+        return False
+    name = normalized[1:].partition(" ")[0]
+    command = MODERATION_ALIASES.get(name, name)
+    return command in MODERATION_COMMANDS or command in ("afk", "modcommands")
+
+
+async def dispatch_text_command(message):
+    if await post_panel_command(message):
+        return
+    command = message.content.strip().split(maxsplit=1)
+    if command[0].lower() == ".say":
+        if not (trusted_operator(message.guild, message.author.id)
+                or any(role.id == STAFF for role in message.author.roles)):
+            await message.reply("Only Evoke staff, the server owner, or the bot creator can use .say.",
+                                mention_author=False)
+        elif len(command) == 1:
+            await message.reply("Usage: `.say <message>`", mention_author=False)
+        else:
+            await message.channel.send(command[1], nonce=str(message.id),
+                                       allowed_mentions=discord.AllowedMentions.none())
+    elif message.content.strip().lower() == ".addpartner":
+        await partners.command(message, STAFF)
+    else:
+        await handle_command(message, trusted=raid_exempt(message.author),
+                             protected_ids={message.guild.owner_id, client.creator_id})
+
+
 async def on_message(message):
-    blocked = message.guild and message.guild.id == GUILD_ID and await protect_message(message)
+    guild_message = message.guild and message.guild.id == GUILD_ID and not message.author.bot
+    recognized = guild_message and is_text_command(message.content)
+    if recognized:
+        now = monotonic()
+        while processed_commands:
+            oldest = next(iter(processed_commands))
+            if now - processed_commands[oldest] < 300 and len(processed_commands) < 4096:
+                break
+            processed_commands.pop(oldest)
+        if message.id in processed_commands:
+            return
+        processed_commands[message.id] = now
+
+    blocked = guild_message and await protect_message(message)
     await audit_message(message)
     if blocked:
         return
-    if message.guild and message.guild.id == GUILD_ID and not message.author.bot:
-        try:
-            if await post_panel_command(message):
-                return
-        except (discord.HTTPException, RuntimeError, ValueError):
-            log.exception("Panel setup failed in %s", message.channel.id)
-            await message.reply("Panel setup failed. Check my channel permissions and try again.", mention_author=False)
-            return
-    if message.guild and message.guild.id == GUILD_ID and not message.author.bot:
+    if guild_message:
         await activity_stats.message_event(message)
-        command = message.content.strip().split(maxsplit=1)
-        if command and command[0].lower() == ".say":
-            if not (trusted_operator(message.guild, message.author.id)
-                    or any(role.id == STAFF for role in message.author.roles)):
-                await message.reply("Only Evoke staff, the server owner, or the bot creator can use .say.",
+        if recognized:
+            try:
+                await dispatch_text_command(message)
+            except (discord.HTTPException, RuntimeError, ValueError):
+                log.exception("Command failed in %s", message.channel.id)
+                await message.reply("The command could not finish. Check my permissions and try again.",
                                     mention_author=False)
-            elif len(command) == 1:
-                await message.reply("Usage: `.say <message>`", mention_author=False)
-            else:
-                await message.channel.send(command[1], nonce=str(message.id),
-                                           allowed_mentions=discord.AllowedMentions.none())
-                try:
-                    await message.delete()
-                except discord.NotFound:
-                    pass  # Another delivery already removed the command.
-                except discord.HTTPException:
-                    log.warning("Could not delete .say command %s in channel %s",
-                                message.id, message.channel.id)
+                return
+            try:
+                await message.delete()
+            except discord.NotFound:
+                pass
+            except discord.HTTPException:
+                log.warning("Could not delete command %s in channel %s", message.id, message.channel.id)
             return
-        if message.content.strip().lower() == ".addpartner":
-            await partners.command(message, STAFF)
-        else:
-            await handle_command(message, trusted=raid_exempt(message.author),
-                                 protected_ids={message.guild.owner_id, client.creator_id})
     if (not client.intents.members and message.guild and message.guild.get_channel(WELCOME)
             and message.type == discord.MessageType.new_member):
         member = message.author if isinstance(message.author, discord.Member) else await message.guild.fetch_member(message.author.id)
