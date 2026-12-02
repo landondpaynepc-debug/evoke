@@ -1892,7 +1892,7 @@ async def publish_servers_panel(message):
                 await existing.edit(view=servers_panel(), attachments=[upload()],
                                     allowed_mentions=discord.AllowedMentions.none())
                 return
-        await message.channel.send(view=servers_panel(), file=upload(), nonce=f"servers:{message.id}",
+        await message.channel.send(view=servers_panel(), file=upload(), nonce=f"sv:{message.id}",
                                    allowed_mentions=discord.AllowedMentions.none())
 
 
