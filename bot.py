@@ -1321,8 +1321,10 @@ async def on_message(message):
         await activity_stats.message_event(message)
         command = message.content.strip().split(maxsplit=1)
         if command and command[0].lower() == ".say":
-            if not trusted_operator(message.guild, message.author.id):
-                await message.reply("Only the server owner or bot creator can use .say.", mention_author=False)
+            if not (trusted_operator(message.guild, message.author.id)
+                    or any(role.id == STAFF for role in message.author.roles)):
+                await message.reply("Only Evoke staff, the server owner, or the bot creator can use .say.",
+                                    mention_author=False)
             elif len(command) == 1:
                 await message.reply("Usage: `.say <message>`", mention_author=False)
             else:
