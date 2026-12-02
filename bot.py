@@ -571,6 +571,9 @@ def public_panel(channel):
     if channel == SUPPORT:
         return panel("# Evoke Support", "Choose a category below and fill out its form. Your answers go into a private ticket with Evoke staff.",
                      ui.ActionRow(request_menu()))
+    description = guild_setting("REQUIREMENTS_DESCRIPTION")
+    if description:
+        return panel(PANEL_TITLES[REQUIREMENTS], discord.utils.escape_mentions(description))
     return panel("# Join Evoke", "## Competitive roster\nInclude **evk** in your username. "
                  "Find your division by Power Ranking Points (PR).",
                  "**Team Evoke**  ·  30,000+ PR\n**Evoke Competitive**  ·  10,000+ PR\n"
@@ -1855,8 +1858,9 @@ SETUP_SECTIONS = {
     "tickets": (("SUPPORT_PANEL_CHANNEL", "Support panel channel"), ("TICKET_CATEGORY", "Ticket category"),
                 ("TRANSCRIPTS_CHANNEL", "Private transcripts channel"), ("STAFF", "Staff role")),
     "panels": (("PARTNER_CHANNEL", "Partner panel channel"), ("VOICE_PANEL_CHANNEL", "Voice panel channel"),
-               ("REQUIREMENTS_PANEL_CHANNEL", "Requirements panel channel"),
                ("RULES_CHANNEL", "Rules channel"), ("SOCIALS_CHANNEL", "Socials channel")),
+    "requirements": (("REQUIREMENTS_PANEL_CHANNEL", "Requirements panel channel"),
+                     ("REQUIREMENTS_DESCRIPTION", "Description (blank uses the default)")),
     "careers": (("CAREERS_PANEL_CHANNEL", "Careers panel channel"), ("REVIEW_LOG", "Private review channel"),
                 ("REVIEWERS", "Reviewer role"), ("ACCEPTANCE_ROLES", "Accepted role IDs, comma separated")),
     "welcome": (("WELCOME", "Welcome channel"), ("JOIN_ROLE", "Join role"),
@@ -1874,6 +1878,8 @@ def guild_prefix():
 
 def guild_setting(key):
     guild_id = current_guild.get()
+    if key == "REQUIREMENTS_DESCRIPTION":
+        return guild_overrides.get(guild_id, {}).get(key, "")
     fallback = globals()[key] if guild_id == GUILD_ID else (() if key == "ACCEPTANCE_ROLES" else 0)
     return guild_overrides.get(guild_id, {}).get(key, fallback)
 
@@ -1931,18 +1937,24 @@ def setup_panel():
              "After saving, use **Publish panels** to post or refresh its configured panels."]
     for fields in SETUP_SECTIONS.values():
         items.append("\n".join(f"**{label}** · "
-                     + (", ".join(f"<@&{role}>" for role in guild_setting(key)) or "Not set"
+                     + (("Custom" if guild_setting(key) else "Default") if key == "REQUIREMENTS_DESCRIPTION" else
+                        ", ".join(f"<@&{role}>" for role in guild_setting(key)) or "Not set"
                         if key == "ACCEPTANCE_ROLES" else
                         (f"<@&{guild_setting(key)}>" if key in ROLE_FIELDS else f"<#{guild_setting(key)}>")
                         if guild_setting(key) else "Not set")
                      for key, label in fields))
     items.append(ui.ActionRow(*(ui.Button(label=label, custom_id=SETUP_PREFIX + key)
         for key, label in (("tickets", "Tickets"), ("panels", "Panels"), ("careers", "Careers"),
-                           ("welcome", "Welcome & Logs"), ("publish", "Publish panels")))))
+                           ("welcome", "Welcome & Logs"), ("requirements", "Requirements")))))
+    items.append(ui.ActionRow(ui.Button(label="Publish panels", custom_id=SETUP_PREFIX + "publish")))
     return panel(*items)
 
 
 def setup_value(guild, key, raw):
+    if key == "REQUIREMENTS_DESCRIPTION":
+        if len(raw) > 1200:
+            raise ValueError("The Requirements description can contain up to 1,200 characters.")
+        return raw
     values = [item.strip() for item in raw.split(",")] if raw else []
     if key != "ACCEPTANCE_ROLES" and len(values) > 1:
         raise ValueError("Enter one Discord ID for each setting.")
@@ -2006,8 +2018,11 @@ async def setup_interaction(i, action):
         for key, label in SETUP_SECTIONS[section]:
             value = guild_setting(key)
             default = ", ".join(map(str, value)) if isinstance(value, (list, tuple)) else str(value or "")
+            description = key == "REQUIREMENTS_DESCRIPTION"
             modal.add_item(ui.Label(text=label, component=ui.TextInput(
-                custom_id=key, default=default, required=False, max_length=230)))
+                custom_id=key, default=default or None, required=False,
+                style=discord.TextStyle.paragraph if description else discord.TextStyle.short,
+                max_length=1200 if description else 230)))
         await i.response.send_modal(modal)
     elif section in SETUP_SECTIONS:
         try:
@@ -2020,8 +2035,11 @@ async def setup_interaction(i, action):
         await i.response.defer(ephemeral=True, thinking=True)
         async with settings_lock:
             config = {**guild_overrides.get(i.guild_id, {}), **updated}
-            await activity_stats.storage.send(f"EVOKE-SETUP {i.guild_id} {json.dumps(config)}",
-                                             nonce=f"cfg:{i.id}", silent=True)
+            record = f"EVOKE-SETUP {i.guild_id} {json.dumps(config, ensure_ascii=False)}"
+            if len(record.encode("utf-16-le")) // 2 > 2000:
+                await i.edit_original_response(content="The setup is too long to save. Shorten the Requirements description and retry.")
+                return
+            await activity_stats.storage.send(record, nonce=f"cfg:{i.id}", silent=True)
             guild_overrides[i.guild_id] = config
         if i.message:
             try:
