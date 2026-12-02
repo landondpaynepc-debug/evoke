@@ -1448,7 +1448,7 @@ def is_text_command(content):
     parts = normalized.split(maxsplit=1)
     if not parts:
         return False
-    if parts[0] in (".say", ".globalban"):
+    if parts[0] in (".say", ".globalban", ".unglobalban"):
         return True
     if not content.startswith("."):
         return False
@@ -1476,15 +1476,14 @@ async def dispatch_text_command(message):
     if await post_panel_command(message):
         return
     command = message.content.strip().split(maxsplit=1)
-    if command[0].lower() == ".globalban":
-        await globalban_command(message, command)
+    if command[0].lower() in (".globalban", ".unglobalban"):
+        await globalban_command(message, command, unban=command[0].lower() == ".unglobalban")
         return
     if message.content.strip().lower() == ".setup":
         if not trusted_operator(message.guild, message.author.id):
             await message.reply("Only the server owner or bot creator can use .setup.", mention_author=False)
             return
-        await message.channel.send(view=setup_panel(), file=upload(), nonce=f"setup:{message.id}",
-                                   allowed_mentions=discord.AllowedMentions.none())
+        await publish_setup_panel(message)
         return
     if message.content.strip().lower() == ".raidprotect":
         if message.author.id not in RAID_BYPASS_USERS:
@@ -2003,9 +2002,30 @@ async def publish_configured_panels(guild):
     return published, failed
 
 
+async def refresh_setup_panel(message):
+    await message.edit(view=setup_panel(), attachments=[upload()],
+                       allowed_mentions=discord.AllowedMentions.none())
+
+
+async def publish_setup_panel(command):
+    async with publish_lock:
+        async for existing in command.channel.history(limit=100):
+            if existing.author.id == client.user.id and SETUP_PREFIX + "publish" in dm_buttons(existing):
+                await refresh_setup_panel(existing)
+                return
+        await command.channel.send(view=setup_panel(), file=upload(), nonce=f"setup:{command.id}",
+                                   allowed_mentions=discord.AllowedMentions.none())
+
+
 async def setup_interaction(i, action):
     if i.guild is None or i.guild_id not in EVOKE_GUILDS or not trusted_operator(i.guild, i.user.id):
         await i.response.send_message("Only the server owner or bot creator can configure this server.", ephemeral=True)
+        return
+    if (i.message and i.message.author.id == client.user.id
+            and SETUP_PREFIX + "requirements" not in dm_buttons(i.message)):
+        await i.response.defer(ephemeral=True, thinking=True)
+        await refresh_setup_panel(i.message)
+        await i.edit_original_response(content="Setup panel updated. Select **Requirements** to edit the description.")
         return
     section = action.removeprefix("save:")
     if action == "publish":
@@ -2049,65 +2069,77 @@ async def setup_interaction(i, action):
         await i.edit_original_response(content="Saved. Use **Publish panels** to apply channel changes to panels.")
 
 
-async def globalban_command(message, parts):
+async def globalban_command(message, parts, *, unban=False):
+    command = '.unglobalban' if unban else '.globalban'
     if message.author.id not in RAID_BYPASS_USERS:
-        await message.reply("Only the two designated Evoke operators can use .globalban.", mention_author=False)
+        await message.reply(f"Only the two designated Evoke operators can use {command}.", mention_author=False)
         return
     target = re.fullmatch(r"(?:<@!?(\d{16,20})>|(\d{16,20}))", parts[1]) if len(parts) == 2 else None
     if not target:
-        await message.reply("Usage: `.globalban <user ID or mention>`", mention_author=False)
+        await message.reply(f"Usage: `{command} <user ID or mention>`", mention_author=False)
         return
     user_id = int(target.group(1) or target.group(2))
-    if user_id in RAID_BYPASS_USERS | {client.user.id, client.creator_id, *(guild.owner_id for guild in client.guilds)}:
+    if not unban and user_id in RAID_BYPASS_USERS | {client.user.id, client.creator_id, *(guild.owner_id for guild in client.guilds)}:
         await message.reply("That account is protected from global bans.", mention_author=False)
         return
     cutoff = int(discord.utils.utcnow().timestamp()) + 300
-    view = panel("# Confirm global ban",
-                 f"Ban user `{user_id}` from all {len(client.guilds)} servers Evoke is in? "
+    label = "global unban" if unban else "global ban"
+    verb = "Unban" if unban else "Ban"
+    mode = "unban:" if unban else ""
+    view = panel(f"# Confirm {label}",
+                 f"{verb} user `{user_id}` in all {len(client.guilds)} servers Evoke is in? "
                  "This confirmation expires after five minutes.",
-                 ui.ActionRow(ui.Button(label="Confirm global ban", style=discord.ButtonStyle.danger,
-                     custom_id=f"{GLOBALBAN_PREFIX}{message.author.id}:{user_id}:{cutoff}")))
+                 ui.ActionRow(ui.Button(label=f"Confirm {label}", style=discord.ButtonStyle.danger,
+                     custom_id=f"{GLOBALBAN_PREFIX}{mode}{message.author.id}:{user_id}:{cutoff}")))
     await message.channel.send(view=view, file=upload(), nonce=f"global:{message.id}",
                                allowed_mentions=discord.AllowedMentions.none())
 
 
 async def confirm_globalban(i, action):
-    fields = action.split(":")
+    unban = action.startswith("unban:")
+    fields = action.removeprefix("unban:").split(":")
+    label = "Global unban" if unban else "Global ban"
     if (i.guild_id not in EVOKE_GUILDS or i.user.id not in RAID_BYPASS_USERS
             or len(fields) != 3 or not all(field.isdecimal() for field in fields)
             or int(fields[0]) != i.user.id or int(fields[2]) < discord.utils.utcnow().timestamp()):
         await i.response.send_message("This confirmation is unavailable or expired.", ephemeral=True)
         return
     target_id = int(fields[1])
-    if target_id in RAID_BYPASS_USERS | {client.user.id, client.creator_id, *(guild.owner_id for guild in client.guilds)}:
+    if not unban and target_id in RAID_BYPASS_USERS | {client.user.id, client.creator_id, *(guild.owner_id for guild in client.guilds)}:
         await i.response.send_message("That account is protected from global bans.", ephemeral=True)
         return
     await i.response.defer(ephemeral=True, thinking=True)
     claim = uuid4().hex
     receipt = await activity_stats.storage.send(claim, nonce=f"gban:{i.message.id}", silent=True)
     if receipt.content != claim:
-        await i.edit_original_response(content="This global ban was already submitted.")
+        await i.edit_original_response(content=f"This {label.lower()} was already submitted.")
         return
     await receipt.delete(delay=300)
     results = []
     for guild in tuple(client.guilds):
         try:
-            await guild.ban(discord.Object(id=target_id), delete_message_seconds=0,
-                            reason=f"Evoke global ban confirmed by {i.user.id}")
+            target = discord.Object(id=target_id)
+            reason = f"Evoke {label.lower()} confirmed by {i.user.id}"
+            if unban:
+                await guild.unban(target, reason=reason)
+            else:
+                await guild.ban(target, delete_message_seconds=0, reason=reason)
+        except discord.NotFound as error:
+            result = "No active ban" if unban and error.code == 10026 else f"Failed (Discord code {error.code})"
         except discord.Forbidden:
             result = "Denied by Discord permissions or role hierarchy"
         except discord.HTTPException as error:
             result = f"Failed (HTTP {error.status}, code {error.code})"
         else:
-            result = "Ban applied"
+            result = "Ban removed" if unban else "Ban applied"
         results.append(f"`{guild.id}` · {discord.utils.escape_markdown(guild.name)} · {result}")
-    report = f"Global ban for `{target_id}`\n" + "\n".join(results)
+    report = f"{label} for `{target_id}`\n" + "\n".join(results)
     if len(report) <= 2000:
         await i.edit_original_response(content=report, allowed_mentions=discord.AllowedMentions.none())
     else:
-        await i.edit_original_response(content=f"Global ban results for `{target_id}`.",
-            attachments=[discord.File(io.BytesIO(report.encode()), filename="global-ban-results.txt")])
-    await audit_event(i.guild_id, "Global ban", f"<@{i.user.id}>\n{report}")
+        await i.edit_original_response(content=f"{label} results for `{target_id}`.",
+            attachments=[discord.File(io.BytesIO(report.encode()), filename="global-moderation-results.txt")])
+    await audit_event(i.guild_id, label, f"<@{i.user.id}>\n{report}")
 
 
 def scoped_event(event):
