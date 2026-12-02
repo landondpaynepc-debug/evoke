@@ -922,19 +922,25 @@ async def update_open_ticket_access():
 @tasks.loop(seconds=30)
 async def rotate_presence():
     await client.wait_until_ready()
-    guild = client.get_guild(current_guild.get())
-    if guild is None or guild.unavailable:
-        return
     if rotate_presence.current_loop % 2 == 0:
-        count = guild.member_count
-        if count is None or not client.intents.members:
-            try:
-                snapshot = await client.fetch_guild(current_guild.get(), with_counts=True)
-                count = snapshot.approximate_member_count
-            except discord.HTTPException:
-                log.warning("Could not refresh the Evoke member count")
-        if count is None:
+        guilds = tuple(client.guilds)
+        if not guilds:
             return
+        count = 0
+        for guild in guilds:
+            members = guild.member_count
+            if members is None or guild.unavailable or not client.intents.members:
+                try:
+                    snapshot = await client.fetch_guild(guild.id, with_counts=True)
+                    members = snapshot.approximate_member_count
+                except discord.HTTPException:
+                    log.warning("Could not refresh member count for guild %s", guild.id)
+                    return
+            if members is None:
+                return
+            count += members
+        if rotate_presence.current_loop == 0:
+            log.info("Combined presence count: %s members across %s servers", count, len(guilds))
         activity = discord.Activity(type=discord.ActivityType.watching,
                                     name=f"over {count:,} {'member' if count == 1 else 'members'}")
     else:
