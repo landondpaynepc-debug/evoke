@@ -1201,8 +1201,7 @@ async def clean_recent_welcomes(guild):
 raid_joins = deque(maxlen=100)
 raid_messages = deque(maxlen=2000)
 raid_kicks = set()
-raid_protection_enabled = True
-raid_setting_loaded = False
+raid_protection_settings = {}
 raid_setting_lock = asyncio.Lock()
 RAID_SETTING_PREFIX = "EVOKE-RAID-PROTECTION "
 RAID_BYPASS_USERS = frozenset({1152730210907725834, 1055305963944562698})
@@ -1267,35 +1266,36 @@ async def contain_raid_member(member, reason):
 
 
 async def load_raid_setting(guild):
-    global raid_protection_enabled, raid_setting_loaded
-    if raid_setting_loaded:
+    if guild.id in raid_protection_settings:
         return
     async with raid_setting_lock:
-        if raid_setting_loaded:
+        if guild.id in raid_protection_settings:
             return
-        await activity_stats.initialize(guild)
+        await load_guild_settings()
+        prefix = f"{RAID_SETTING_PREFIX}{guild.id} "
+        enabled = guild.id == GUILD_ID
         async for record in activity_stats.storage.history(limit=None):
             if record.author.id != client.user.id:
                 continue
-            if record.content in (RAID_SETTING_PREFIX + "on", RAID_SETTING_PREFIX + "off"):
-                raid_protection_enabled = record.content.endswith(" on")
+            if record.content in (prefix + "on", prefix + "off") or (
+                guild.id == GUILD_ID and record.content in (RAID_SETTING_PREFIX + "on", RAID_SETTING_PREFIX + "off")
+            ):
+                enabled = record.content.endswith(" on")
                 break
-        raid_setting_loaded = True
-        log.info("Raid protection setting loaded: enabled=%s", raid_protection_enabled)
+        raid_protection_settings[guild.id] = enabled
+        log.info("Raid protection setting loaded: guild=%s enabled=%s", guild.id, enabled)
 
 
 async def raid_protection_active(guild):
-    if guild.id != GUILD_ID:
-        return False
     try:
         await load_raid_setting(guild)
     except (discord.HTTPException, RuntimeError):
-        log.exception("Could not load the raid protection setting")
-    return raid_protection_enabled
+        log.exception("Could not load raid protection for %s", guild.id)
+    return raid_protection_settings.get(guild.id, guild.id == GUILD_ID)
 
 
 def raid_protection_panel():
-    status = "On" if raid_protection_enabled else "Off"
+    status = "On" if raid_protection_settings.get(current_guild.get(), current_guild.get() == GUILD_ID) else "Off"
     return panel("# Raid Protection", f"**Status:** {status}", ui.ActionRow(
         ui.Button(label="Turn On", custom_id="evoke-raid:on", style=discord.ButtonStyle.success),
         ui.Button(label="Turn Off", custom_id="evoke-raid:off", style=discord.ButtonStyle.danger),
@@ -1303,8 +1303,7 @@ def raid_protection_panel():
 
 
 async def set_raid_protection(interaction, action):
-    global raid_protection_enabled
-    if interaction.guild_id != GUILD_ID or interaction.user.id not in RAID_BYPASS_USERS:
+    if interaction.guild_id not in EVOKE_GUILDS or interaction.user.id not in RAID_BYPASS_USERS:
         await interaction.response.send_message("You cannot change Evoke raid protection.", ephemeral=True)
         return
     await interaction.response.defer(ephemeral=True, thinking=True)
@@ -1312,11 +1311,11 @@ async def set_raid_protection(interaction, action):
         await load_raid_setting(interaction.guild)
         async with raid_setting_lock:
             enabled = action == "on"
-            changed = enabled != raid_protection_enabled
+            changed = enabled != raid_protection_settings[interaction.guild_id]
             if changed:
-                await activity_stats.storage.send(RAID_SETTING_PREFIX + action,
+                await activity_stats.storage.send(f"{RAID_SETTING_PREFIX}{interaction.guild_id} {action}",
                     nonce=f"raid:{interaction.id}", allowed_mentions=discord.AllowedMentions.none(), silent=True)
-                raid_protection_enabled = enabled
+                raid_protection_settings[interaction.guild_id] = enabled
             try:
                 await interaction.message.edit(view=raid_protection_panel(), attachments=[upload()])
             except discord.HTTPException:
@@ -1335,9 +1334,10 @@ async def protect_join(member):
         return
     if member.bot or raid_exempt(member):
         return
-    if track_raid_event(raid_joins, member.guild.id, 15) == 6:
+    recent_joins = track_raid_event(raid_joins, member.guild.id, 15)
+    if recent_joins == 6:
         await report_raid(member.guild.id, "Join surge", "Six members joined within 15 seconds.")
-    if len(raid_joins) >= 6 and discord.utils.utcnow() - member.created_at < timedelta(days=3):
+    if recent_joins >= 6 and discord.utils.utcnow() - member.created_at < timedelta(days=3):
         await contain_raid_member(member, "New account joined during a join surge")
 
 
@@ -1347,7 +1347,7 @@ async def protect_message(message):
     member = message.author
     if not isinstance(member, discord.Member) or member.bot or raid_exempt(member):
         return False
-    if track_raid_event(raid_messages, member.id, 8) < 9:
+    if track_raid_event(raid_messages, (member.guild.id, member.id), 8) < 9:
         return False
     await contain_raid_member(member, "Nine or more messages in eight seconds")
     return True
@@ -1375,9 +1375,10 @@ async def protect_audit_action(entry):
         action = "privileged_role_grant"
     elif action not in DESTRUCTIVE_AUDIT_ACTIONS:
         return
-    if actor_id in raid_kicks:
+    incident = (entry.guild.id, actor_id)
+    if incident in raid_kicks:
         return
-    raid_kicks.add(actor_id)
+    raid_kicks.add(incident)
     try:
         try:
             member = await entry.guild.fetch_member(actor_id)
@@ -1401,7 +1402,7 @@ async def protect_audit_action(entry):
                    f"Target ID: {target_id or 'Unavailable'} · Audit entry: {entry.id}\n{result}")
         await report_raid(entry.guild.id, "Raid protection", details)
     finally:
-        raid_kicks.discard(actor_id)
+        raid_kicks.discard(incident)
 
 
 async def assign_join_role(member):
@@ -1477,7 +1478,7 @@ async def dispatch_text_command(message):
                                    allowed_mentions=discord.AllowedMentions.none())
         return
     if message.content.strip().lower() == ".raidprotect":
-        if message.guild.id != GUILD_ID or message.author.id not in RAID_BYPASS_USERS:
+        if message.author.id not in RAID_BYPASS_USERS:
             await message.reply("You cannot use .raidprotect.", nonce=f"reply:{message.id}", mention_author=False)
             return
         await load_raid_setting(message.guild)
@@ -1825,16 +1826,17 @@ class EvokeClient(discord.Client):
         self.creator_id = info.team.owner_id if info.team else info.owner.id
         log.info("Raid protection enabled; bot creator resolved=%s", bool(self.creator_id))
         tree = discord.app_commands.CommandTree(self)
-        guild = discord.Object(id=current_guild.get())
+        guilds = [discord.Object(id=guild_id) for guild_id in sorted(EVOKE_GUILDS)]
         tree.command(name="membercount", description="Show the server member count and boost level.",
-                     guild=guild)(membercount)
-        try:
-            commands = await tree.sync(guild=guild)
-        except discord.HTTPException:
-            log.exception("Could not register /membercount in guild %s", current_guild.get())
-        else:
-            log.info("Registered slash commands in guild %s: %s",
-                     current_guild.get(), ", ".join(command.name for command in commands))
+                     guilds=guilds)(membercount)
+        for guild in guilds:
+            try:
+                commands = await tree.sync(guild=guild)
+            except discord.HTTPException:
+                log.exception("Could not register /membercount in guild %s", guild.id)
+            else:
+                log.info("Registered slash commands in guild %s: %s",
+                         guild.id, ", ".join(command.name for command in commands))
 
 
 EVOKE_GUILDS = {GUILD_ID, 1577468121336254497, 1577467614635233302}
