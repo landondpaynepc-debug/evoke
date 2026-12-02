@@ -1396,7 +1396,7 @@ async def protect_audit_action(entry):
                 result = "Discord did not complete the kick."
             else:
                 result = "Actor kicked."
-        target_id = getattr(entry.target, "id", None)
+        target_id = getattr(audit_entry_target(entry), "id", None)
         details = (f"<@{actor_id}> · {action.replace('_', ' ')}\n"
                    f"Target ID: {target_id or 'Unavailable'} · Audit entry: {entry.id}\n{result}")
         await report_raid(entry.guild.id, "Raid protection", details)
@@ -1679,13 +1679,20 @@ def audit_change_value(value):
     return discord.utils.escape_markdown(str(raw)[:150])
 
 
+def audit_entry_target(entry):
+    try:
+        return entry.target
+    except (TypeError, ValueError):
+        return None
+
+
 async def on_audit_log_entry_create(entry):
     if entry.guild.id != current_guild.get():
         return
     await protect_audit_action(entry)
     action = entry.action.name
     before, after = dict(entry.before), dict(entry.after)
-    target = entry.target
+    target = audit_entry_target(entry)
     actor_id = entry.user_id
     title = action.replace("_", " ").title()
     if (isinstance(target, discord.CategoryChannel)
