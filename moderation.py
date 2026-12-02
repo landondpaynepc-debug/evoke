@@ -195,7 +195,7 @@ async def handle_command(msg, *, trusted=False, protected_ids=()):
     if cmd not in PERMISSION:
         return
     try:
-        if not trusted and cmd in {"addrole", "removerole", "ban", "unban", "kick", "lock", "unlock"}:
+        if not trusted and cmd in {"addrole", "removerole", "ban", "unban", "kick", "lock", "unlock", "timeout", "untimeout"}:
             raise ValueError("Only the server owner or bot creator can run this command.")
         if cmd in {"timeout", "untimeout", "kick", "ban", "addrole", "removerole"}:
             if snowflake(tail.strip().partition(" ")[0]) in protected_ids:

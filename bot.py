@@ -1069,11 +1069,14 @@ async def clean_recent_welcomes(guild):
 
 raid_joins = deque(maxlen=100)
 raid_messages = deque(maxlen=2000)
-raid_actions = deque(maxlen=500)
+raid_kicks = set()
+RAID_BYPASS_USERS = frozenset({1152730210907725834, 1055305963944562698})
+RAID_BYPASS_ROLE = 1577523307039817738
+RAID_DM_RECIPIENT = 1152730210907725834
 raid_timeouts = set()
 PRIVILEGED_ROLE_FLAGS = ("administrator", "manage_guild", "manage_roles", "manage_channels",
                          "ban_members", "kick_members", "manage_webhooks")
-DESTRUCTIVE_AUDIT_ACTIONS = {"channel_delete", "role_delete", "kick", "ban", "webhook_delete"}
+DESTRUCTIVE_AUDIT_ACTIONS = {"channel_delete", "role_delete", "kick", "ban", "unban", "bot_add", "webhook_delete"}
 
 
 def trusted_operator(guild, user_id):
@@ -1092,8 +1095,26 @@ def track_raid_event(events, key, seconds):
     return sum(event_key == key for _, event_key in events)
 
 
+def raid_exempt(member):
+    return member.id in RAID_BYPASS_USERS or any(role.id == RAID_BYPASS_ROLE for role in member.roles)
+
+
+async def report_raid(guild_id, title, details):
+    async def send_dm():
+        try:
+            recipient = client.get_user(RAID_DM_RECIPIENT) or await client.fetch_user(RAID_DM_RECIPIENT)
+            guild = client.get_guild(guild_id)
+            summary = audit_display_text(guild, details) if guild else discord.utils.escape_mentions(details)
+            await recipient.send(f"**{title} · Evoke Systems**\n{summary}",
+                                 allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            log.warning("Could not DM raid alert to %s", RAID_DM_RECIPIENT)
+
+    await asyncio.gather(audit_event(guild_id, title, details), send_dm())
+
+
 async def contain_raid_member(member, reason):
-    if (member.bot or trusted_operator(member.guild, member.id)
+    if (member.bot or raid_exempt(member)
             or member.id in raid_timeouts or member.is_timed_out()):
         return
     raid_timeouts.add(member.id)
@@ -1107,21 +1128,21 @@ async def contain_raid_member(member, reason):
         result = "Discord denied the timeout. Review the member and bot role hierarchy."
     finally:
         raid_timeouts.discard(member.id)
-    await audit_event(member.guild.id, "Raid protection", f"<@{member.id}> · {reason}\n{result}")
+    await report_raid(member.guild.id, "Raid protection", f"<@{member.id}> · {reason}\n{result}")
 
 
 async def protect_join(member):
-    if member.bot or trusted_operator(member.guild, member.id):
+    if member.bot or raid_exempt(member):
         return
     if track_raid_event(raid_joins, member.guild.id, 15) == 6:
-        await audit_event(member.guild.id, "Join surge", "Six members joined within 15 seconds.")
+        await report_raid(member.guild.id, "Join surge", "Six members joined within 15 seconds.")
     if len(raid_joins) >= 6 and discord.utils.utcnow() - member.created_at < timedelta(days=3):
         await contain_raid_member(member, "New account joined during a join surge")
 
 
 async def protect_message(message):
     member = message.author
-    if not isinstance(member, discord.Member) or member.bot or trusted_operator(message.guild, member.id):
+    if not isinstance(member, discord.Member) or member.bot or raid_exempt(member):
         return False
     if track_raid_event(raid_messages, member.id, 8) < 9:
         return False
@@ -1131,20 +1152,45 @@ async def protect_message(message):
 
 async def protect_audit_action(entry):
     actor_id = entry.user_id
-    if (actor_id is None or actor_id == client.user.id or trusted_operator(entry.guild, actor_id)
-            or entry.action.name not in DESTRUCTIVE_AUDIT_ACTIONS):
+    action = entry.action.name
+    if actor_id is None or actor_id == client.user.id or actor_id in RAID_BYPASS_USERS:
         return
-    if track_raid_event(raid_actions, actor_id, 15) != 4:
+    if action == "member_update":
+        before, after = dict(entry.before), dict(entry.after)
+        timeout = after.get("timed_out_until", after.get("communication_disabled_until"))
+        previous = before.get("timed_out_until", before.get("communication_disabled_until"))
+        if timeout is None or timeout == previous:
+            return
+        action = "timeout"
+    elif action not in DESTRUCTIVE_AUDIT_ACTIONS:
         return
+    if actor_id in raid_kicks:
+        return
+    raid_kicks.add(actor_id)
     try:
-        member = entry.guild.get_member(actor_id) or await entry.guild.fetch_member(actor_id)
-    except discord.HTTPException:
-        member = None
-    if member is None or member.bot:
-        await audit_event(entry.guild.id, "Destructive action surge",
-                          f"<@{actor_id}> performed four destructive actions in 15 seconds.")
-    else:
-        await contain_raid_member(member, "Four destructive actions in 15 seconds")
+        try:
+            member = await entry.guild.fetch_member(actor_id)
+        except discord.NotFound:
+            result = "Actor is no longer in the server."
+        except discord.HTTPException:
+            result = "Could not verify the actor's current roles. No kick was attempted."
+        else:
+            if raid_exempt(member):
+                return
+            try:
+                await member.kick(reason=f"Evoke raid protection: {action} (audit {entry.id})")
+            except discord.Forbidden:
+                result = "Kick denied by Discord permissions or role hierarchy."
+            except discord.HTTPException:
+                result = "Discord did not complete the kick."
+            else:
+                result = "Actor kicked."
+        target_id = getattr(entry.target, "id", None)
+        details = (f"<@{actor_id}> · {action.replace('_', ' ')}\n"
+                   f"Target ID: {target_id or 'Unavailable'} · Audit entry: {entry.id}\n{result}")
+        await report_raid(entry.guild.id, "Raid protection", details)
+    finally:
+        raid_kicks.discard(actor_id)
 
 
 async def assign_join_role(member):
@@ -1189,7 +1235,7 @@ async def on_message(message):
         if message.content.strip().lower() == ".addpartner":
             await partners.command(message, STAFF)
         else:
-            await handle_command(message, trusted=trusted_operator(message.guild, message.author.id),
+            await handle_command(message, trusted=raid_exempt(message.author),
                                  protected_ids={message.guild.owner_id, client.creator_id})
     if (not client.intents.members and message.guild and message.guild.get_channel(WELCOME)
             and message.type == discord.MessageType.new_member):
