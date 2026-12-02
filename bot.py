@@ -1,5 +1,7 @@
 """Evoke Systems | Discord support and roster applications."""
 import asyncio
+from collections import deque
+from time import monotonic
 import hashlib
 from datetime import timedelta
 import io
@@ -186,6 +188,8 @@ async def grant_accepted_roles(guild, owner, reviewer):
     current = {role.id for role in member.roles}
     missing = [guild.get_role(role_id) for role_id in ACCEPTANCE_ROLES if role_id not in current]
     if missing:
+        if any(role and privileged_role(role) for role in missing) and not trusted_operator(guild, reviewer):
+            return "Only the server owner or bot creator can grant a privileged acceptance role."
         error = acceptance_role_error(guild, missing)
         if error:
             return error
@@ -445,7 +449,7 @@ async def post_panel_command(message):
     if destination is None:
         return False
     guild = message.guild
-    if not (message.author.guild_permissions.manage_guild or any(r.id == STAFF for r in message.author.roles)):
+    if not (trusted_operator(guild, message.author.id) or any(r.id == STAFF for r in message.author.roles)):
         await message.reply("Only Evoke staff or members with Manage Server can post panels.", mention_author=False)
         return True
     target_id = {GUIDELINES: RULES_CHANNEL, SOCIALS: SOCIALS_CHANNEL, "partners": PARTNER_CHANNEL}.get(destination)
@@ -1032,13 +1036,93 @@ async def clean_recent_welcomes(guild):
         log.exception("Could not check recent welcome messages")
 
 
+raid_joins = deque(maxlen=100)
+raid_messages = deque(maxlen=2000)
+raid_actions = deque(maxlen=500)
+raid_timeouts = set()
+PRIVILEGED_ROLE_FLAGS = ("administrator", "manage_guild", "manage_roles", "manage_channels",
+                         "ban_members", "kick_members", "manage_webhooks")
+DESTRUCTIVE_AUDIT_ACTIONS = {"channel_delete", "role_delete", "kick", "ban", "webhook_delete"}
+
+
+def trusted_operator(guild, user_id):
+    return user_id in (guild.owner_id, client.creator_id)
+
+
+def privileged_role(role):
+    return any(getattr(role.permissions, flag) for flag in PRIVILEGED_ROLE_FLAGS)
+
+
+def track_raid_event(events, key, seconds):
+    now = monotonic()
+    while events and now - events[0][0] >= seconds:
+        events.popleft()
+    events.append((now, key))
+    return sum(event_key == key for _, event_key in events)
+
+
+async def contain_raid_member(member, reason):
+    if (member.bot or trusted_operator(member.guild, member.id)
+            or member.id in raid_timeouts or member.is_timed_out()):
+        return
+    raid_timeouts.add(member.id)
+    try:
+        if member.guild.me.guild_permissions.moderate_members:
+            await member.timeout(timedelta(minutes=10), reason=f"Evoke raid protection: {reason}")
+            result = "Timed out for 10 minutes."
+        else:
+            result = "Timeout unavailable (missing Moderate Members)."
+    except discord.HTTPException:
+        result = "Discord denied the timeout. Review the member and bot role hierarchy."
+    finally:
+        raid_timeouts.discard(member.id)
+    await audit_event(member.guild.id, "Raid protection", f"<@{member.id}> · {reason}\n{result}")
+
+
+async def protect_join(member):
+    if member.bot or trusted_operator(member.guild, member.id):
+        return
+    if track_raid_event(raid_joins, member.guild.id, 15) == 6:
+        await audit_event(member.guild.id, "Join surge", "Six members joined within 15 seconds.")
+    if len(raid_joins) >= 6 and discord.utils.utcnow() - member.created_at < timedelta(days=3):
+        await contain_raid_member(member, "New account joined during a join surge")
+
+
+async def protect_message(message):
+    member = message.author
+    if not isinstance(member, discord.Member) or member.bot or trusted_operator(message.guild, member.id):
+        return False
+    if track_raid_event(raid_messages, member.id, 8) < 9:
+        return False
+    await contain_raid_member(member, "Nine or more messages in eight seconds")
+    return True
+
+
+async def protect_audit_action(entry):
+    actor_id = entry.user_id
+    if (actor_id is None or actor_id == client.user.id or trusted_operator(entry.guild, actor_id)
+            or entry.action.name not in DESTRUCTIVE_AUDIT_ACTIONS):
+        return
+    if track_raid_event(raid_actions, actor_id, 15) != 4:
+        return
+    try:
+        member = entry.guild.get_member(actor_id) or await entry.guild.fetch_member(actor_id)
+    except discord.HTTPException:
+        member = None
+    if member is None or member.bot:
+        await audit_event(entry.guild.id, "Destructive action surge",
+                          f"<@{actor_id}> performed four destructive actions in 15 seconds.")
+    else:
+        await contain_raid_member(member, "Four destructive actions in 15 seconds")
+
+
 async def assign_join_role(member):
     guild = member.guild
     role = guild.get_role(JOIN_ROLE)
     if role is None:
         log.error("Join role %s is missing", JOIN_ROLE)
         return
-    if role in member.roles:
+    if role in member.roles or privileged_role(role):
         return
     try:
         await member.add_roles(role, reason="Evoke member joined")
@@ -1047,6 +1131,8 @@ async def assign_join_role(member):
 
 
 async def on_member_join(member):
+    if member.guild.id == GUILD_ID:
+        await protect_join(member)
     await audit_event(member.guild.id, "Member joined", f"<@{member.id}> · `{member.id}`")
     if member.guild.id == GUILD_ID:
         if member.guild.get_role(JOIN_ROLE):
@@ -1055,7 +1141,10 @@ async def on_member_join(member):
 
 
 async def on_message(message):
+    blocked = message.guild and message.guild.id == GUILD_ID and await protect_message(message)
     await audit_message(message)
+    if blocked:
+        return
     if message.guild and message.guild.id == GUILD_ID and not message.author.bot:
         try:
             if await post_panel_command(message):
@@ -1069,7 +1158,8 @@ async def on_message(message):
         if message.content.strip().lower() == ".addpartner":
             await partners.command(message, STAFF)
         else:
-            await handle_command(message)
+            await handle_command(message, trusted=trusted_operator(message.guild, message.author.id),
+                                 protected_ids={message.guild.owner_id, client.creator_id})
     if (not client.intents.members and message.guild and message.guild.get_channel(WELCOME)
             and message.type == discord.MessageType.new_member):
         member = message.author if isinstance(message.author, discord.Member) else await message.guild.fetch_member(message.author.id)
@@ -1214,6 +1304,7 @@ def audit_change_value(value):
 async def on_audit_log_entry_create(entry):
     if entry.guild.id != GUILD_ID:
         return
+    await protect_audit_action(entry)
     action = entry.action.name
     before, after = dict(entry.before), dict(entry.after)
     target = entry.target
@@ -1342,7 +1433,12 @@ async def membercount(interaction: discord.Interaction):
 
 
 class EvokeClient(discord.Client):
+    creator_id = None
+
     async def setup_hook(self):
+        info = await self.application_info()
+        self.creator_id = info.team.owner_id if info.team else info.owner.id
+        log.info("Raid protection enabled; bot creator resolved=%s", bool(self.creator_id))
         tree = discord.app_commands.CommandTree(self)
         guild = discord.Object(id=GUILD_ID)
         tree.command(name="membercount", description="Show the server member count and boost level.",

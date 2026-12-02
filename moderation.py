@@ -48,13 +48,13 @@ def duration(value):
     raise ValueError("Use a duration from 1 second to 28 days, such as `10m` or `1d`.")
 
 
-async def target_member(msg, arg, *, enforce=True):
+async def target_member(msg, arg, *, enforce=True, trusted=False):
     uid = snowflake(arg)
     member = msg.guild.get_member(uid) or await msg.guild.fetch_member(uid)
     if enforce:
         actor, bot = msg.author, msg.guild.me
         if (uid in (actor.id, bot.id, msg.guild.owner_id) or member.top_role >= bot.top_role
-                or (actor.id != msg.guild.owner_id and member.top_role >= actor.top_role)):
+                or (not trusted and member.top_role >= actor.top_role)):
             raise ValueError("You can only moderate members below both your role and the bot’s role.")
     return member
 
@@ -72,12 +72,12 @@ async def records(guild):
         reason="Store Evoke moderation records")
 
 
-async def run_mod(msg, cmd, tail):
+async def run_mod(msg, cmd, tail, *, trusted=False):
     channel, guild = msg.channel, msg.guild
     perm = PERMISSION[cmd]
     # Discord guild actions require guild-wide permissions, channel actions use effective overwrites.
     channel_action = cmd in ("clear", "lock", "unlock", "slowmode")
-    for who in (msg.author, guild.me):
+    for who in ((guild.me,) if trusted else (msg.author, guild.me)):
         perms = channel.permissions_for(who) if channel_action else who.guild_permissions
         if not getattr(perms, perm):
             raise ValueError(f"{who.display_name} needs **{perm.replace('_', ' ').title()}** for this command.")
@@ -131,7 +131,7 @@ async def run_mod(msg, cmd, tail):
                 raise ValueError("That ID is not an Evoke warning.")
             await entry.delete()
         return "Warning removed."
-    member = await target_member(msg, first, enforce=cmd != "warnings")
+    member = await target_member(msg, first, enforce=cmd != "warnings", trusted=trusted)
     if cmd in ("warn", "warnings"):
         async with record_lock:
             ledger = await records(guild)
@@ -150,7 +150,7 @@ async def run_mod(msg, cmd, tail):
             return f"Latest warnings for {member.mention}:\n" + ("\n".join(recent) or "None.")
     if cmd in ("addrole", "removerole"):
         role = guild.get_role(snowflake(rest.split(" ", 1)[0]))
-        if (not role or not role.is_assignable() or (msg.author.id != guild.owner_id and
+        if (not role or not role.is_assignable() or (not trusted and
                 (role >= msg.author.top_role or not role.permissions.is_subset(msg.author.guild_permissions)))):
             raise ValueError("Choose a role you and the bot can manage.")
         method = member.add_roles if cmd == "addrole" else member.remove_roles
@@ -170,7 +170,7 @@ async def run_mod(msg, cmd, tail):
     return f"Removed the timeout from {member.mention}."
 
 
-async def handle_command(msg):
+async def handle_command(msg, *, trusted=False, protected_ids=()):
     if not msg.content.startswith("."):
         return
     name, _, tail = msg.content.strip()[1:].partition(" ")
@@ -195,7 +195,12 @@ async def handle_command(msg):
     if cmd not in PERMISSION:
         return
     try:
-        response = await run_mod(msg, cmd, tail.strip())
+        if not trusted and cmd in {"addrole", "removerole", "ban", "unban", "kick", "lock", "unlock"}:
+            raise ValueError("Only the server owner or bot creator can run this command.")
+        if cmd in {"timeout", "untimeout", "kick", "ban", "addrole", "removerole"}:
+            if snowflake(tail.strip().partition(" ")[0]) in protected_ids:
+                raise ValueError("The server owner and bot creator are protected.")
+        response = await run_mod(msg, cmd, tail.strip(), trusted=trusted)
     except ValueError as error:
         response = str(error)
     except discord.NotFound:
