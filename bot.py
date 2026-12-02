@@ -1,5 +1,6 @@
 """Evoke Systems | Discord support and roster applications."""
 import asyncio
+from uuid import uuid4
 from collections import deque
 from time import monotonic
 import hashlib
@@ -1323,6 +1324,21 @@ def is_text_command(content):
     return command in MODERATION_COMMANDS or command in ("afk", "modcommands")
 
 
+async def claim_text_command(message):
+    await activity_stats.initialize(message.guild)
+    storage = activity_stats.storage
+    if storage is None or storage.permissions_for(message.guild.default_role).view_channel:
+        raise RuntimeError("The private command coordination channel is unavailable.")
+    claim = f"EVOKE-COMMAND {uuid4().hex}"
+    # Discord returns the existing message when the same bot reuses an enforced nonce.
+    receipt = await storage.send(claim, nonce=f"cmd:{message.id}",
+                                 allowed_mentions=discord.AllowedMentions.none(), silent=True)
+    if receipt.content != claim:
+        return False
+    await receipt.delete(delay=300)
+    return True
+
+
 async def dispatch_text_command(message):
     if await post_panel_command(message):
         return
@@ -1366,6 +1382,8 @@ async def on_message(message):
         await activity_stats.message_event(message)
         if recognized:
             try:
+                if not await claim_text_command(message):
+                    return
                 await dispatch_text_command(message)
             except (discord.HTTPException, RuntimeError, ValueError):
                 log.exception("Command failed in %s", message.channel.id)
