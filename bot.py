@@ -1445,7 +1445,7 @@ processed_commands = {}
 
 def is_text_command(content):
     normalized = content.strip().lower()
-    if normalized in PANEL_COMMANDS or normalized in (".addpartner", ".raidprotect", ".setup", ".servers"):
+    if normalized in PANEL_COMMANDS or normalized in (".addpartner", ".raidprotect", ".setup", ".servers", ".addserver"):
         return True
     parts = normalized.split(maxsplit=1)
     if not parts:
@@ -1480,6 +1480,17 @@ async def dispatch_text_command(message):
     command = message.content.strip().split(maxsplit=1)
     if command[0].lower() in (".globalban", ".unglobalban"):
         await globalban_command(message, command, unban=command[0].lower() == ".unglobalban")
+        return
+    if message.content.strip().lower() == ".addserver":
+        if not trusted_operator(message.guild, message.author.id):
+            await message.reply("Only the server owner or bot creator can add servers.",
+                                nonce=f"rp:{message.id}", mention_author=False)
+            return
+        view = ui.View(timeout=None)
+        view.add_item(ui.Button(label="Add Server", style=discord.ButtonStyle.primary,
+                                custom_id=f"{SERVERS_PREFIX}add:{message.author.id}"))
+        await message.channel.send("Open the form to add a server to the Evoke directory.",
+                                   view=view, nonce=f"as:{message.id}", delete_after=300)
         return
     if message.content.strip().lower() == ".servers":
         await publish_servers_panel(message)
@@ -1880,15 +1891,15 @@ evoke_servers = {}
 def servers_panel():
     links = "\n".join(f"• [{discord.utils.escape_markdown(name)}](https://discord.gg/{invite})"
                       for name, invite in evoke_servers.values())
-    return panel("# Evoke Servers", links or "No servers have been added yet.",
-                 ui.ActionRow(ui.Button(label="Add Server", custom_id=SERVERS_PREFIX + "add",
-                                        style=discord.ButtonStyle.primary)))
+    return panel("# Evoke Servers", links or "No servers have been added yet.")
 
 
 async def publish_servers_panel(message):
     async with publish_lock:
         async for existing in message.channel.history(limit=100):
-            if existing.author.id == client.user.id and SERVERS_PREFIX + "add" in dm_buttons(existing):
+            if existing.author.id == client.user.id and any(
+                "# Evoke Servers" in component_text(component) for component in existing.components
+            ):
                 await existing.edit(view=servers_panel(), attachments=[upload()],
                                     allowed_mentions=discord.AllowedMentions.none())
                 return
@@ -1901,12 +1912,16 @@ async def servers_interaction(i, action):
         await i.response.send_message("Only the server owner or bot creator can edit this directory.", ephemeral=True)
         return
     if action == "add":
-        modal = ui.Modal(title="Add an Evoke server", custom_id=SERVERS_PREFIX + "save")
+        await i.response.send_message("Use `.addserver` to add a server.", ephemeral=True)
+        return
+    if action == f"add:{i.user.id}":
+        modal = ui.Modal(title="Add an Evoke server", custom_id=f"{SERVERS_PREFIX}save:{i.user.id}")
         modal.add_item(ui.Label(text="Server name", component=ui.TextInput(custom_id="name", max_length=75)))
         modal.add_item(ui.Label(text="Discord invite", component=ui.TextInput(custom_id="invite", max_length=130)))
         await i.response.send_modal(modal)
         return
-    if action != "save":
+    if action != f"save:{i.user.id}":
+        await i.response.send_message("Use your own .addserver prompt to open the form.", ephemeral=True)
         return
     await i.response.defer(ephemeral=True, thinking=True)
     try:
@@ -1925,15 +1940,7 @@ async def servers_interaction(i, action):
     except (ValueError, KeyError) as error:
         await i.edit_original_response(content=str(error))
         return
-    if i.message:
-        try:
-            await i.message.edit(view=servers_panel(), attachments=[upload()],
-                                 allowed_mentions=discord.AllowedMentions.none())
-        except discord.HTTPException:
-            log.exception("Could not refresh Evoke server directory")
-            await i.edit_original_response(content="Saved. Run `.servers` to refresh the panel.")
-            return
-    await i.edit_original_response(content="Server saved to the Evoke directory.")
+    await i.edit_original_response(content="Server saved. Use `.servers` to post or refresh the directory.")
 
 
 SETUP_PREFIX = "evoke-setup:"
