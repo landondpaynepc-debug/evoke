@@ -1982,6 +1982,19 @@ async def load_guild_settings():
             _, guild_id, payload = msg.content.split(" ", 2)
             if guild_id.isdecimal() and int(guild_id) in EVOKE_GUILDS:
                 guild_overrides[int(guild_id)] = json.loads(payload)
+        welcome_channel_id = 1578190873915564123
+        channel = client.get_channel(welcome_channel_id)
+        if isinstance(channel, discord.TextChannel) and channel.guild.id in EVOKE_GUILDS:
+            guild_id = channel.guild.id
+            config = guild_overrides.get(guild_id, {})
+            if config.get("welcome_channel_update") != welcome_channel_id:
+                config = {**config, "WELCOME": welcome_channel_id, "welcome_channel_update": welcome_channel_id}
+                record = f"EVOKE-SETUP {guild_id} {json.dumps(config, ensure_ascii=False)}"
+                await activity_stats.storage.send(record, nonce=f"welcome:{welcome_channel_id}", silent=True)
+                guild_overrides[guild_id] = config
+            log.info("Welcome channel update applied for Evoke guild %s.", guild_id)
+        else:
+            log.warning("Requested welcome channel %s is unavailable in the configured Evoke servers.", welcome_channel_id)
         settings_loaded = True
 
 
