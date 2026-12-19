@@ -1251,6 +1251,10 @@ def track_raid_event(events, key, seconds):
 
 
 def raid_exempt(member):
+    return member.id == member.guild.owner_id or has_bypass_access(member)
+
+
+def has_bypass_access(member):
     return member.id in RAID_BYPASS_USERS or any(role.id == RAID_BYPASS_ROLE for role in member.roles)
 
 
@@ -1382,7 +1386,7 @@ async def protect_audit_action(entry):
         return
     actor_id = entry.user_id
     action = entry.action.name
-    if actor_id is None or actor_id == client.user.id or actor_id in RAID_BYPASS_USERS:
+    if actor_id in (None, entry.guild.owner_id, client.user.id) or actor_id in RAID_BYPASS_USERS:
         return
     if action == "member_update":
         before, after = dict(entry.before), dict(entry.after)
@@ -1555,7 +1559,7 @@ async def dispatch_text_command(message):
     elif message.content.strip().lower() in (".addsponsor", ".addpartner"):
         await guild_feature(partners).command(message, guild_setting('STAFF'))
     else:
-        await handle_command(message, trusted=raid_exempt(message.author),
+        await handle_command(message, trusted=has_bypass_access(message.author),
                              protected_ids={message.guild.owner_id, client.creator_id})
 
 
