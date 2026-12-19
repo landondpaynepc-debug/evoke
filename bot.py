@@ -1986,7 +1986,9 @@ async def load_guild_settings():
             return
         home = client.get_guild(GUILD_ID)
         if home is None:
-            raise RuntimeError("The main Evoke server is unavailable.")
+            log.warning("Main Evoke server unavailable; using local guild defaults.")
+            settings_loaded = True
+            return
         await activity_stats.initialize(home)
         async for msg in activity_stats.storage.history(limit=None, oldest_first=True):
             if msg.author.id != client.user.id:
