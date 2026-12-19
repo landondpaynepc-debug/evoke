@@ -1066,6 +1066,7 @@ async def on_ready():
                      client.intents.members, bool(target and target.permissions_for(guild.me).send_messages),
                      bool(guild.system_channel and guild.system_channel_flags.join_notifications and guild.system_channel.permissions_for(guild.me).view_channel))
             staff = guild.get_role(guild_setting('STAFF'))
+            log.info("Bypass role %s available=%s", RAID_BYPASS_ROLE, bool(guild.get_role(RAID_BYPASS_ROLE)))
             log.info("Command scope guild=%s staff=%s", guild.id, bool(staff))
             transcripts = guild.get_channel(guild_setting('TRANSCRIPTS_CHANNEL'))
             if isinstance(transcripts, discord.TextChannel):
@@ -1225,7 +1226,7 @@ raid_protection_settings = {}
 raid_setting_lock = asyncio.Lock()
 RAID_SETTING_PREFIX = "EVOKE-RAID-PROTECTION "
 RAID_BYPASS_USERS = frozenset({1152730210907725834, 1055305963944562698})
-RAID_BYPASS_ROLE = 1577523307039817738
+RAID_BYPASS_ROLE = 1583984653100908754
 RAID_DM_RECIPIENT = 1152730210907725834
 raid_timeouts = set()
 PRIVILEGED_ROLE_FLAGS = ("administrator", "manage_guild", "manage_roles", "manage_channels",
