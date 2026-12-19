@@ -52,7 +52,7 @@ def scheduled_banner(day):
     special_days = {(1, 1): "new-year.png", (7, 4): "fourth-of-july.png"}
     special_months = {10: "halloween.png", 11: "thanksgiving.png", 12: "christmas.jpg"}
     name = special_days.get((day.month, day.day)) or special_months.get(day.month)
-    return ROOT / "banners" / name if name else ROOT / "banner.png"
+    return ROOT / "banners" / name if name else ROOT / "rose.webp"
 
 
 active_banner = scheduled_banner(datetime.now(CENTRAL_TIME).date())
@@ -1005,7 +1005,7 @@ async def rotate_banners():
 
         if profile_banner != selected:
             try:
-                logo_name = selected.name if selected.parent.name == "banners" else "blue.png"
+                logo_name = selected.name if selected.parent.name == "banners" else "rose.webp"
                 logo = ROOT / "logos" / logo_name
                 await client.user.edit(banner=selected.read_bytes(), avatar=logo.read_bytes())
             except (discord.HTTPException, OSError):
