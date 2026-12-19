@@ -478,6 +478,9 @@ PANEL_COMMANDS = {
     ".requirementspanel": REQUIREMENTS, ".socialspanel": SOCIALS,
     ".rulespanel": GUIDELINES, ".guidelinespanel": GUIDELINES,
     ".partnerpanel": "partners", ".vcpanel": "voice",
+    ".tickets": SUPPORT, ".careers": CAREERS, ".requirements": REQUIREMENTS,
+    ".socials": SOCIALS, ".rules": GUIDELINES, ".guidelines": GUIDELINES,
+    ".partners": "partners", ".voice": "voice",
 }
 
 
@@ -495,7 +498,7 @@ async def post_panel_command(message):
         CAREERS: guild_setting('CAREERS_PANEL_CHANNEL'), REQUIREMENTS: guild_setting('REQUIREMENTS_PANEL_CHANNEL'),
         "partners": guild_setting('PARTNER_CHANNEL'), "voice": guild_setting('VOICE_PANEL_CHANNEL'),
     }.get(destination)
-    channel = guild.get_channel(target_id) if target_id else message.channel
+    channel = (guild.get_channel(target_id) if target_id else None) or message.channel
     if not isinstance(channel, discord.TextChannel):
         await message.reply("Run this command in a server text channel.", nonce=f"rp:{message.id}", mention_author=False)
         return True
@@ -1445,6 +1448,8 @@ processed_commands = {}
 
 def is_text_command(content):
     normalized = content.strip().lower()
+    if normalized in ('.help', '.cmds', '.commands', '.showcase', '.welcome'):
+        return True
     if normalized in PANEL_COMMANDS or normalized in (".addpartner", ".raidprotect", ".setup", ".servers", ".addserver"):
         return True
     parts = normalized.split(maxsplit=1)
@@ -1460,6 +1465,9 @@ def is_text_command(content):
 
 
 async def claim_text_command(message):
+    if message.guild.id == 1580430209990004758:
+        # Render runs one instance; on_message already deduplicates message IDs.
+        return True
     await activity_stats.initialize(client.get_guild(GUILD_ID))
     storage = activity_stats.storage
     if storage is None or storage.permissions_for(storage.guild.default_role).view_channel:
@@ -1475,6 +1483,16 @@ async def claim_text_command(message):
 
 
 async def dispatch_text_command(message):
+    name = message.content.strip().lower()
+    if name in ('.help', '.cmds', '.commands', '.showcase'):
+        await message.channel.send('**Evoke commands**\n' + ', '.join(sorted(PANEL_COMMANDS)) + '\n.setup, .servers, .addserver, .addpartner, .raidprotect, .say, .welcome, .modcommands, .globalban, .unglobalban')
+        return
+    if name == '.welcome':
+        if trusted_operator(message.guild, message.author.id) or any(r.id == guild_setting('STAFF') for r in message.author.roles):
+            await message.channel.send(view=welcome_panel(message.author, message.guild.member_count))
+        else:
+            await message.reply('Staff only.', mention_author=False)
+        return
     if await post_panel_command(message):
         return
     command = message.content.strip().split(maxsplit=1)
@@ -1863,9 +1881,9 @@ class EvokeClient(discord.Client):
                          guild.id, ", ".join(command.name for command in commands))
 
 
-EVOKE_GUILDS = {GUILD_ID, 1577468121336254497, 1577467614635233302}
+EVOKE_GUILDS = {GUILD_ID, 1577468121336254497, 1577467614635233302, 1580430209990004758}
 current_guild = ContextVar("current_guild", default=GUILD_ID)
-guild_overrides = {}
+guild_overrides = {1580430209990004758: {'WELCOME': 1582599132458262534, 'STAFF': 1582937862939218091}}
 guild_feature_instances = {}
 settings_loaded = False
 settings_lock = asyncio.Lock()
@@ -1981,7 +1999,7 @@ async def load_guild_settings():
                 continue
             _, guild_id, payload = msg.content.split(" ", 2)
             if guild_id.isdecimal() and int(guild_id) in EVOKE_GUILDS:
-                guild_overrides[int(guild_id)] = json.loads(payload)
+                guild_overrides[int(guild_id)] = {**guild_overrides.get(int(guild_id), {}), **json.loads(payload)}
         settings_loaded = True
 
 
