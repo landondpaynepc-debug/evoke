@@ -509,7 +509,11 @@ async def post_panel_command(message):
                 await private_storage().send(f"EVOKE-PANEL {destination} {channel.id}")
                 panel_locations[destination] = channel.id
         else:
-            await publish_public_panel(channel, destination, nonce=f"pn:{message.id}")
+            if channel.id != target_id:
+                # No configured destination in this guild. Post here without scanning unrelated history.
+                await channel.send(view=public_panel(destination), file=upload(), nonce=f"pn:{message.id}")
+            else:
+                await publish_public_panel(channel, destination, nonce=f"pn:{message.id}")
     return True
 
 
@@ -1087,7 +1091,7 @@ async def on_ready():
                 except discord.HTTPException:
                     log.exception("Rules panel setup failed")
             try:
-                socials_channel = await guild.fetch_channel(guild_setting('SOCIALS_CHANNEL'))
+                socials_channel = guild.get_channel(guild_setting('SOCIALS_CHANNEL'))
                 if isinstance(socials_channel, discord.TextChannel):
                     socials_message = await publish_public_panel(socials_channel, SOCIALS)
                     log.info("Socials panel ready %s", socials_message.jump_url)
