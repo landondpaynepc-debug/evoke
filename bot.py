@@ -29,11 +29,11 @@ import activity_stats
 import partners
 import voice_rooms
 
-GUILD_ID = 1575010444890996857
+GUILD_ID = 1580430209990004758
 TICKET_CATEGORY = 1577507649090748558
-STAFF = 1577507613774450780
+STAFF = 1582937862939218091
 FORMER_STAFF = 1575213997555327067
-WELCOME = 1577507653448499240
+WELCOME = 1582599132458262534
 RULES_CHANNEL = 1575010445922795664
 PARTNER_CHANNEL = 1577507665259528206
 VOICE_PANEL_CHANNEL = 1577507675393228870
@@ -506,7 +506,7 @@ async def post_panel_command(message):
         if destination in ("partners", "voice"):
             await setup_directory_panel(destination, channel)
             if guild.id == GUILD_ID and panel_locations.get(destination) != channel.id:
-                await activity_stats.storage.send(f"EVOKE-PANEL {destination} {channel.id}")
+                await private_storage().send(f"EVOKE-PANEL {destination} {channel.id}")
                 panel_locations[destination] = channel.id
         else:
             await publish_public_panel(channel, destination, nonce=f"pn:{message.id}")
@@ -931,7 +931,7 @@ async def update_open_ticket_access():
 async def rotate_presence():
     await client.wait_until_ready()
     if rotate_presence.current_loop % 2 == 0:
-        guilds = tuple(client.guilds)
+        guilds = tuple(g for g in client.guilds if g.id in EVOKE_GUILDS)
         if not guilds:
             return
         count = 0
@@ -1059,6 +1059,7 @@ async def on_ready():
                      client.intents.members, bool(target and target.permissions_for(guild.me).send_messages),
                      bool(guild.system_channel and guild.system_channel_flags.join_notifications and guild.system_channel.permissions_for(guild.me).view_channel))
             staff = guild.get_role(guild_setting('STAFF'))
+            log.info("Command scope guild=%s staff=%s", guild.id, bool(staff))
             transcripts = guild.get_channel(guild_setting('TRANSCRIPTS_CHANNEL'))
             if isinstance(transcripts, discord.TextChannel):
                 perms = transcripts.permissions_for(guild.me)
@@ -1072,12 +1073,12 @@ async def on_ready():
         if guild:
             await raid_protection_active(guild)
             await update_open_ticket_access()
-            await activity_stats.initialize(guild)
-            async for record in activity_stats.storage.history(limit=None, oldest_first=True):
-                fields = record.content.split()
-                if (record.author.id == client.user.id and len(fields) == 3 and fields[0] == "EVOKE-PANEL"
-                        and fields[1] in ("partners", "voice") and fields[2].isdecimal()):
-                    panel_locations[fields[1]] = int(fields[2])
+            if activity_stats.ready.is_set():
+                async for record in activity_stats.storage.history(limit=None, oldest_first=True):
+                    fields = record.content.split()
+                    if (record.author.id == client.user.id and len(fields) == 3 and fields[0] == "EVOKE-PANEL"
+                            and fields[1] in ("partners", "voice") and fields[2].isdecimal()):
+                        panel_locations[fields[1]] = int(fields[2])
             rules_channel = guild.get_channel(guild_setting('RULES_CHANNEL'))
             if rules_channel:
                 try:
@@ -1132,18 +1133,6 @@ async def on_ready():
                        audit_channel.permissions_for(audit_channel.guild.me).send_messages)
     else:
         audit_log.warning("Audit channel %s unavailable", guild_setting('AUDIT_CHANNEL'))
-    for guild_id in EVOKE_GUILDS - {GUILD_ID}:
-        linked_guild = client.get_guild(guild_id)
-        if linked_guild is None:
-            log.info("Evoke is not installed in linked guild %s", guild_id)
-            continue
-        scope = current_guild.set(guild_id)
-        try:
-            if guild_overrides.get(guild_id):
-                await publish_configured_panels(linked_guild)
-        finally:
-            current_guild.reset(scope)
-        log.info("Evoke setup commands available in linked guild %s", guild_id)
     guild = client.get_guild(current_guild.get())
     if guild and guild.me:
         audit_log.info("Discord audit-log permission=%s", guild.me.guild_permissions.view_audit_log)
@@ -1286,6 +1275,9 @@ async def load_raid_setting(guild):
         if guild.id in raid_protection_settings:
             return
         await load_guild_settings()
+        if not activity_stats.ready.is_set() or activity_stats.storage is None:
+            raid_protection_settings[guild.id] = guild.id == GUILD_ID
+            return
         prefix = f"{RAID_SETTING_PREFIX}{guild.id} "
         enabled = guild.id == GUILD_ID
         async for record in activity_stats.storage.history(limit=None):
@@ -1327,7 +1319,7 @@ async def set_raid_protection(interaction, action):
             enabled = action == "on"
             changed = enabled != raid_protection_settings[interaction.guild_id]
             if changed:
-                await activity_stats.storage.send(f"{RAID_SETTING_PREFIX}{interaction.guild_id} {action}",
+                await private_storage().send(f"{RAID_SETTING_PREFIX}{interaction.guild_id} {action}",
                     nonce=f"raid:{interaction.id}", allowed_mentions=discord.AllowedMentions.none(), silent=True)
                 raid_protection_settings[interaction.guild_id] = enabled
             try:
@@ -1465,7 +1457,7 @@ def is_text_command(content):
 
 
 async def claim_text_command(message):
-    if message.guild.id == 1580430209990004758:
+    if message.guild.id == GUILD_ID:
         # Render runs one instance; on_message already deduplicates message IDs.
         return True
     await activity_stats.initialize(client.get_guild(GUILD_ID))
@@ -1569,6 +1561,7 @@ async def on_message(message):
                 if not await claim_text_command(message):
                     return
                 await dispatch_text_command(message)
+                log.info("Handled command in guild=%s channel=%s", message.guild.id, message.channel.id)
             except (discord.HTTPException, RuntimeError, ValueError):
                 log.exception("Command failed in %s", message.channel.id)
                 await message.reply("The command could not finish. Check my permissions and try again.",
@@ -1881,9 +1874,9 @@ class EvokeClient(discord.Client):
                          guild.id, ", ".join(command.name for command in commands))
 
 
-EVOKE_GUILDS = {GUILD_ID, 1577468121336254497, 1577467614635233302, 1580430209990004758}
+EVOKE_GUILDS = {GUILD_ID}
 current_guild = ContextVar("current_guild", default=GUILD_ID)
-guild_overrides = {1580430209990004758: {'WELCOME': 1582599132458262534, 'STAFF': 1582937862939218091}}
+guild_overrides = {}
 guild_feature_instances = {}
 settings_loaded = False
 settings_lock = asyncio.Lock()
@@ -1902,14 +1895,17 @@ SETUP_SECTIONS = {
 ROLE_FIELDS = {"STAFF", "JOIN_ROLE", "REVIEWERS", "ACCEPTANCE_ROLES"}
 PRIVATE_FIELDS = {"REVIEW_LOG", "TRANSCRIPTS_CHANNEL", "AUDIT_CHANNEL"}
 SERVERS_PREFIX = "evoke-servers:"
-SERVER_RECORD_PREFIX = "EVOKE-SERVER "
+SERVER_RECORD_PREFIX = f"EVOKE-SERVER-{GUILD_ID} "
 evoke_servers = {}
 
 
 def servers_panel():
     links = "\n".join(f"• [{discord.utils.escape_markdown(name)}](https://discord.gg/{invite})"
                       for name, invite in evoke_servers.values())
-    return panel("# Evoke Servers", links or "No servers have been added yet.")
+    guild = client.get_guild(GUILD_ID)
+    name = discord.utils.escape_markdown(guild.name) if guild else "Evoke"
+    main = f"• [{name}](https://discord.com/channels/{GUILD_ID})"
+    return panel("# Evoke Servers", "\n".join(filter(None, (main, links))))
 
 
 async def publish_servers_panel(message):
@@ -1952,7 +1948,7 @@ async def servers_interaction(i, action):
         async with settings_lock:
             if name.casefold() not in evoke_servers and len(evoke_servers) >= 20:
                 raise ValueError("The directory supports up to 20 servers.")
-            await activity_stats.storage.send(SERVER_RECORD_PREFIX + json.dumps([name, invite]),
+            await private_storage().send(SERVER_RECORD_PREFIX + json.dumps([name, invite]),
                                               nonce=f"es:{i.id}", silent=True)
             evoke_servers[name.casefold()] = (name, invite)
     except (ValueError, KeyError) as error:
@@ -1977,6 +1973,12 @@ def guild_setting(key):
     return guild_overrides.get(guild_id, {}).get(key, fallback)
 
 
+def private_storage():
+    if not activity_stats.ready.is_set() or activity_stats.storage is None:
+        raise RuntimeError("Private storage unavailable")
+    return activity_stats.storage
+
+
 async def load_guild_settings():
     global settings_loaded
     if settings_loaded:
@@ -1989,7 +1991,12 @@ async def load_guild_settings():
             log.warning("Main Evoke server unavailable; using local guild defaults.")
             settings_loaded = True
             return
-        await activity_stats.initialize(home)
+        try:
+            await activity_stats.initialize(home)
+        except (discord.HTTPException, RuntimeError):
+            log.exception("Private storage unavailable, using server defaults")
+            settings_loaded = True
+            return
         async for msg in activity_stats.storage.history(limit=None, oldest_first=True):
             if msg.author.id != client.user.id:
                 continue
@@ -2161,7 +2168,7 @@ async def setup_interaction(i, action):
             if len(record.encode("utf-16-le")) // 2 > 2000:
                 await i.edit_original_response(content="The setup is too long to save. Shorten the Requirements description and retry.")
                 return
-            await activity_stats.storage.send(record, nonce=f"cfg:{i.id}", silent=True)
+            await private_storage().send(record, nonce=f"cfg:{i.id}", silent=True)
             guild_overrides[i.guild_id] = config
         if i.message:
             try:
@@ -2181,7 +2188,7 @@ async def globalban_command(message, parts, *, unban=False):
         await message.reply(f"Usage: `{command} <user ID or mention>`", mention_author=False)
         return
     user_id = int(target.group(1) or target.group(2))
-    if not unban and user_id in RAID_BYPASS_USERS | {client.user.id, client.creator_id, *(guild.owner_id for guild in client.guilds)}:
+    if not unban and user_id in RAID_BYPASS_USERS | {client.user.id, client.creator_id, *(guild.owner_id for guild in client.guilds if guild.id in EVOKE_GUILDS)}:
         await message.reply("That account is protected from global bans.", mention_author=False)
         return
     cutoff = int(discord.utils.utcnow().timestamp()) + 300
@@ -2189,7 +2196,7 @@ async def globalban_command(message, parts, *, unban=False):
     verb = "Unban" if unban else "Ban"
     mode = "unban:" if unban else ""
     view = panel(f"# Confirm {label}",
-                 f"{verb} user `{user_id}` in all {len(client.guilds)} servers Evoke is in? "
+                 f"{verb} user `{user_id}` in this server? "
                  "This confirmation expires after five minutes.",
                  ui.ActionRow(ui.Button(label=f"Confirm {label}", style=discord.ButtonStyle.danger,
                      custom_id=f"{GLOBALBAN_PREFIX}{mode}{message.author.id}:{user_id}:{cutoff}")))
@@ -2207,18 +2214,18 @@ async def confirm_globalban(i, action):
         await i.response.send_message("This confirmation is unavailable or expired.", ephemeral=True)
         return
     target_id = int(fields[1])
-    if not unban and target_id in RAID_BYPASS_USERS | {client.user.id, client.creator_id, *(guild.owner_id for guild in client.guilds)}:
+    if not unban and target_id in RAID_BYPASS_USERS | {client.user.id, client.creator_id, *(guild.owner_id for guild in client.guilds if guild.id in EVOKE_GUILDS)}:
         await i.response.send_message("That account is protected from global bans.", ephemeral=True)
         return
     await i.response.defer(ephemeral=True, thinking=True)
     claim = uuid4().hex
-    receipt = await activity_stats.storage.send(claim, nonce=f"gban:{i.message.id}", silent=True)
+    receipt = await private_storage().send(claim, nonce=f"gban:{i.message.id}", silent=True)
     if receipt.content != claim:
         await i.edit_original_response(content=f"This {label.lower()} was already submitted.")
         return
     await receipt.delete(delay=300)
     results = []
-    for guild in tuple(client.guilds):
+    for guild in tuple(g for g in client.guilds if g.id in EVOKE_GUILDS):
         try:
             target = discord.Object(id=target_id)
             reason = f"Evoke {label.lower()} confirmed by {i.user.id}"
