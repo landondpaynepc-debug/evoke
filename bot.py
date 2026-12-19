@@ -477,6 +477,7 @@ PANEL_COMMANDS = {
     ".ticketpanel": SUPPORT, ".applicationpanel": CAREERS, ".careerpanel": CAREERS,
     ".requirementspanel": REQUIREMENTS, ".socialspanel": SOCIALS,
     ".rulespanel": GUIDELINES, ".guidelinespanel": GUIDELINES,
+    ".sponsors": "partners", ".sponsorpanel": "partners",
     ".partnerpanel": "partners", ".vcpanel": "voice",
     ".tickets": SUPPORT, ".careers": CAREERS, ".requirements": REQUIREMENTS,
     ".socials": SOCIALS, ".rules": GUIDELINES, ".guidelines": GUIDELINES,
@@ -555,7 +556,7 @@ def public_panel(channel):
         return panel(PANEL_TITLES[GUIDELINES],
                      "These rules apply in Discord, in competition, and wherever you represent Evoke.",
                      ui.Separator(),
-                     "### 1 · Respect & conduct\nTreat members, staff, players, and partners with respect. "
+                     "### 1 · Respect & conduct\nTreat members, staff, players, and sponsors with respect. "
                      "Harassment, bullying, discrimination, and stirring up drama are prohibited. "
                      "Keep conversations mature and appropriate. English is our primary language.",
                      "### 2 · Competitive integrity\nPlay fairly in every tournament, scrim, and event. "
@@ -1458,7 +1459,7 @@ def is_text_command(content):
     normalized = content.strip().lower()
     if normalized in ('.help', '.cmds', '.commands', '.showcase', '.welcome'):
         return True
-    if normalized in PANEL_COMMANDS or normalized in (".addpartner", ".raidprotect", ".setup", ".servers", ".addserver"):
+    if normalized in PANEL_COMMANDS or normalized in (".addsponsor", ".addpartner", ".raidprotect", ".setup", ".servers", ".addserver"):
         return True
     parts = normalized.split(maxsplit=1)
     if not parts:
@@ -1493,7 +1494,7 @@ async def claim_text_command(message):
 async def dispatch_text_command(message):
     name = message.content.strip().lower()
     if name in ('.help', '.cmds', '.commands', '.showcase'):
-        await message.channel.send('**Evoke commands**\n' + ', '.join(sorted(PANEL_COMMANDS)) + '\n.setup, .servers, .addserver, .addpartner, .raidprotect, .say, .welcome, .modcommands, .globalban, .unglobalban')
+        await message.channel.send('**Evoke commands**\n' + ', '.join(sorted(set(PANEL_COMMANDS) - {".partners", ".partnerpanel"})) + '\n.setup, .servers, .addserver, .addsponsor, .raidprotect, .say, .welcome, .modcommands, .globalban, .unglobalban')
         return
     if name == '.welcome':
         if trusted_operator(message.guild, message.author.id) or any(r.id == guild_setting('STAFF') for r in message.author.roles):
@@ -1544,7 +1545,7 @@ async def dispatch_text_command(message):
         else:
             await message.channel.send(command[1], nonce=str(message.id),
                                        allowed_mentions=discord.AllowedMentions.none())
-    elif message.content.strip().lower() == ".addpartner":
+    elif message.content.strip().lower() in (".addsponsor", ".addpartner"):
         await guild_feature(partners).command(message, guild_setting('STAFF'))
     else:
         await handle_command(message, trusted=raid_exempt(message.author),
@@ -1899,7 +1900,7 @@ settings_lock = asyncio.Lock()
 SETUP_SECTIONS = {
     "tickets": (("SUPPORT_PANEL_CHANNEL", "Support panel channel"), ("TICKET_CATEGORY", "Ticket category"),
                 ("TRANSCRIPTS_CHANNEL", "Private transcripts channel"), ("STAFF", "Staff role")),
-    "panels": (("PARTNER_CHANNEL", "Partner panel channel"), ("VOICE_PANEL_CHANNEL", "Voice panel channel"),
+    "panels": (("PARTNER_CHANNEL", "Sponsor panel channel"), ("VOICE_PANEL_CHANNEL", "Voice panel channel"),
                ("RULES_CHANNEL", "Rules channel"), ("SOCIALS_CHANNEL", "Socials channel")),
     "requirements": (("REQUIREMENTS_PANEL_CHANNEL", "Requirements panel channel"),
                      ("REQUIREMENTS_DESCRIPTION", "Description (blank uses the default)")),
@@ -2050,7 +2051,7 @@ async def guild_feature_storage(guild):
         storage = await guild.create_text_channel("evoke-private-state", overwrites={
             guild.default_role: discord.PermissionOverwrite(view_channel=False),
             guild.me: discord.PermissionOverwrite(view_channel=True, read_message_history=True, send_messages=True),
-        }, reason="Evoke partner and voice state")
+        }, reason="Evoke sponsor and voice state")
     if storage.permissions_for(guild.default_role).view_channel:
         raise ValueError("Evoke state storage must be private.")
     return storage
