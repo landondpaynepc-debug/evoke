@@ -549,9 +549,8 @@ def public_panel(channel):
         return panel(PANEL_TITLES[SOCIALS],
                      "Follow Evoke Esports for team updates, clips, and videos.",
                      ui.ActionRow(ui.Button(label="X", url="https://x.com/EvokeEsportsLLC"),
-                                  ui.Button(label="TikTok", url="https://www.tiktok.com/@myxtjsyrshrzr")),
-                     ui.ActionRow(ui.Button(label="YouTube", url="https://www.youtube.com/@evokeesportsllc"),
-                                  ui.Button(label="Instagram", url="https://www.instagram.com/evokeesports01?avpt=c2dlYzI0ZDYybjA1&utm_source=qr")))
+                                  ui.Button(label="TikTok", url="https://www.tiktok.com/@myxtjsyrshrzr"),
+                                  ui.Button(label="YouTube", url="https://www.youtube.com/@evokeesportsllc")))
     if channel == GUIDELINES:
         return panel(PANEL_TITLES[GUIDELINES],
                      "These rules apply in Discord, in competition, and wherever you represent Evoke.",
