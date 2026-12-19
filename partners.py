@@ -8,7 +8,6 @@ from discord import ui
 
 CHANNEL = 1569495754060333116
 TITLE = "# Evoke Partners"
-SEED = ("Esports Business", "rxgyabAHyK")
 INVITE = re.compile(r"(?:https?://)?(?:www\.)?(?:discord\.gg/|discord(?:app)?\.com/invite/)([A-Za-z0-9_-]{2,100})/?", re.I)
 lock = asyncio.Lock()
 directory = {}
@@ -26,6 +25,8 @@ def parse_invite(text):
 
 def directory_view(make_panel, number):
     entries = sorted(directory.values(), key=lambda item: item[0].casefold())
+    if not entries:
+        return make_panel(TITLE, "No partners are listed yet.")
     pages = max(1, (len(entries) + 24) // 25)
     number = max(0, min(number, pages - 1))
     options = [discord.SelectOption(label=name, value=code) for name, code in entries[number*25:(number+1)*25]]
@@ -47,13 +48,13 @@ async def setup(guild, store, make_panel, upload):
         if not isinstance(channel, discord.TextChannel):
             raise ValueError("Partners destination must be a text channel.")
         directory.clear()
-        directory[SEED[0].casefold()] = SEED
         async for record in store.history(limit=None, oldest_first=True):
             if record.author.id == guild.me.id and record.content.startswith("EVOKE-PARTNER\n"):
                 fields = record.content.split("\n")
                 if len(fields) == 3:
                     _, name, code = fields
-                    directory[name.casefold()] = (name, code)
+                    if name.strip().casefold() != "esports business" and code != "rxgyabAHyK":
+                        directory[name.casefold()] = (name, code)
         page = 0
         view = directory_view(make_panel, page)
         async for existing in channel.history(limit=None):

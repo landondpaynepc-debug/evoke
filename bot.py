@@ -509,7 +509,7 @@ async def post_panel_command(message):
                 await private_storage().send(f"EVOKE-PANEL {destination} {channel.id}")
                 panel_locations[destination] = channel.id
         else:
-            if channel.id != target_id:
+            if channel.id != target_id and destination != SOCIALS:
                 # No configured destination in this guild. Post here without scanning unrelated history.
                 await channel.send(view=public_panel(destination), file=upload(), nonce=f"pn:{message.id}")
             else:
@@ -517,13 +517,15 @@ async def post_panel_command(message):
     return True
 
 
-async def publish_public_panel(channel, destination, *, nonce=None):
+async def publish_public_panel(channel, destination, *, nonce=None, refresh_only=False):
     view = public_panel(destination)
-    async for existing in channel.history(limit=None):
+    async for existing in channel.history(limit=100 if destination == SOCIALS else None):
         if existing.author.id == client.user.id and any(PANEL_TITLES[destination] in component_text(c)
                                                        for c in existing.components):
             await existing.edit(view=view, attachments=[upload()])
             return existing
+    if refresh_only:
+        return None
     return await channel.send(view=view, file=upload(), nonce=nonce)
 
 
@@ -545,9 +547,9 @@ def public_panel(channel):
     if channel == SOCIALS:
         return panel(PANEL_TITLES[SOCIALS],
                      "Follow Evoke Esports for team updates, clips, and videos.",
-                     ui.ActionRow(ui.Button(label="X", url="https://x.com/evokeesport?s=11"),
-                                  ui.Button(label="TikTok", url="https://www.tiktok.com/@evoke.esports?_r=1&_t=ZP-9BiS7VZhSnO")),
-                     ui.ActionRow(ui.Button(label="YouTube", url="https://youtube.com/@evokeesports-e7s?si=OryC7JluuBFWTjXp"),
+                     ui.ActionRow(ui.Button(label="X", url="https://x.com/EvokeEsportsLLC"),
+                                  ui.Button(label="TikTok", url="https://www.tiktok.com/@myxtjsyrshrzr")),
+                     ui.ActionRow(ui.Button(label="YouTube", url="https://www.youtube.com/@evokeesportsllc"),
                                   ui.Button(label="Instagram", url="https://www.instagram.com/evokeesports01?avpt=c2dlYzI0ZDYybjA1&utm_source=qr")))
     if channel == GUIDELINES:
         return panel(PANEL_TITLES[GUIDELINES],
@@ -1095,6 +1097,15 @@ async def on_ready():
                 if isinstance(socials_channel, discord.TextChannel):
                     socials_message = await publish_public_panel(socials_channel, SOCIALS)
                     log.info("Socials panel ready %s", socials_message.jump_url)
+                else:
+                    for candidate in guild.text_channels:
+                        if "social" not in candidate.name.casefold():
+                            continue
+                        permissions = candidate.permissions_for(guild.me)
+                        if permissions.view_channel and permissions.read_message_history:
+                            refreshed = await publish_public_panel(candidate, SOCIALS, refresh_only=True)
+                            if refreshed:
+                                log.info("Refreshed existing socials panel in %s", candidate.id)
             except discord.HTTPException:
                 log.exception("Could not publish socials in %s", guild_setting('SOCIALS_CHANNEL'))
             for kind, channel_id in ((SUPPORT, guild_setting('SUPPORT_PANEL_CHANNEL')), (CAREERS, guild_setting('CAREERS_PANEL_CHANNEL')),
@@ -1116,7 +1127,8 @@ async def on_ready():
                              destination.permissions_for(guild.me).send_messages)
                 else:
                     log.warning("Evoke %s destination %s unavailable", name, channel_id)
-            panel_locations["partners"] = guild_setting('PARTNER_CHANNEL')
+            if guild.get_channel(guild_setting('PARTNER_CHANNEL')):
+                panel_locations["partners"] = guild_setting('PARTNER_CHANNEL')
             panel_locations["voice"] = guild_setting('VOICE_PANEL_CHANNEL')
             for kind, channel_id in panel_locations.items():
                 channel = guild.get_channel(channel_id)
