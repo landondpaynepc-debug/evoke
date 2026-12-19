@@ -1474,31 +1474,37 @@ def is_text_command(content):
 
 
 async def claim_text_command(message):
-    if message.guild.id == GUILD_ID:
-        # Render runs one instance; on_message already deduplicates message IDs.
-        return True
-    await activity_stats.initialize(client.get_guild(GUILD_ID))
     storage = activity_stats.storage
-    if storage is None or storage.permissions_for(storage.guild.default_role).view_channel:
-        raise RuntimeError("The private command coordination channel is unavailable.")
+    if not activity_stats.ready.is_set() or storage is None:
+        return True  # Keep local deduplication during storage outages.
+    if storage.permissions_for(storage.guild.default_role).view_channel:
+        return True
     claim = f"EVOKE-COMMAND {uuid4().hex}"
-    # Discord returns the existing message when the same bot reuses an enforced nonce.
-    receipt = await storage.send(claim, nonce=f"cmd:{message.id}",
-                                 allowed_mentions=discord.AllowedMentions.none(), silent=True)
-    if receipt.content != claim:
+    # Overlapping Render workers must get the same receipt for this Discord event.
+    route = discord.http.Route("POST", "/channels/{channel_id}/messages", channel_id=storage.id)
+    try:
+        receipt = await client.http.request(route, json={
+            "content": claim, "nonce": f"cmd:{message.id}", "enforce_nonce": True,
+            "flags": 4096,  # Suppress notifications.
+        })
+    except (discord.Forbidden, discord.NotFound):
+        log.warning("Command coordination unavailable, using local deduplication")
+        return True
+    if receipt["content"] != claim:
+        log.info("Skipped duplicate command %s", message.id)
         return False
-    await receipt.delete(delay=300)
+    await storage.get_partial_message(int(receipt["id"])).delete(delay=300)
     return True
 
 
 async def dispatch_text_command(message):
     name = message.content.strip().lower()
     if name in ('.help', '.cmds', '.commands', '.showcase'):
-        await message.channel.send('**Evoke commands**\n' + ', '.join(sorted(set(PANEL_COMMANDS) - {".partners", ".partnerpanel"})) + '\n.setup, .servers, .addserver, .addsponsor, .raidprotect, .say, .welcome, .modcommands, .globalban, .unglobalban')
+        await message.channel.send('**Evoke commands**\n' + ', '.join(sorted(set(PANEL_COMMANDS) - {".partners", ".partnerpanel"})) + '\n.setup, .servers, .addserver, .addsponsor, .raidprotect, .say, .welcome, .modcommands, .globalban, .unglobalban', nonce=f"help:{message.id}")
         return
     if name == '.welcome':
         if trusted_operator(message.guild, message.author.id) or any(r.id == guild_setting('STAFF') for r in message.author.roles):
-            await message.channel.send(view=welcome_panel(message.author, message.guild.member_count))
+            await message.channel.send(view=welcome_panel(message.author, message.guild.member_count), nonce=f"wc:{message.id}")
         else:
             await message.reply('Staff only.', mention_author=False)
         return
@@ -1554,7 +1560,8 @@ async def dispatch_text_command(message):
 
 async def on_message(message):
     guild_message = message.guild and message.guild.id == current_guild.get() and not message.author.bot
-    recognized = guild_message and is_text_command(message.content)
+    activity_command = guild_message and message.content.lower().split(maxsplit=1)[:1] in ([".u"], ["s?u"])
+    recognized = guild_message and (activity_command or is_text_command(message.content))
     if recognized:
         now = monotonic()
         while processed_commands:
@@ -1565,6 +1572,8 @@ async def on_message(message):
         if message.id in processed_commands:
             return
         processed_commands[message.id] = now
+        if not await claim_text_command(message):
+            return
 
     blocked = guild_message and await protect_message(message)
     await audit_message(message)
@@ -1573,10 +1582,8 @@ async def on_message(message):
     if guild_message:
         if message.guild.id == GUILD_ID:
             await activity_stats.message_event(message)
-        if recognized:
+        if recognized and not activity_command:
             try:
-                if not await claim_text_command(message):
-                    return
                 await dispatch_text_command(message)
                 log.info("Handled command in guild=%s channel=%s", message.guild.id, message.channel.id)
             except (discord.HTTPException, RuntimeError, ValueError):

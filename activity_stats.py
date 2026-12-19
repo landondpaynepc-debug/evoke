@@ -249,22 +249,22 @@ async def message_event(msg):
     if not parts or parts[0].lower() not in (".u","s?u"):
         return
     if not ready.is_set():
-        await msg.reply("Activity tracking is starting. Try again shortly.", mention_author=False)
+        await msg.reply("Activity tracking is starting. Try again shortly.", nonce=f"stat:{msg.id}", mention_author=False)
         return
     member=msg.author
     if len(parts)>1:
         match=re.fullmatch(r"(?:<@!?(\d{15,20})>|(\d{15,20}))",parts[1])
         if len(parts)!=2 or not match:
-            await msg.reply("Use `.u` or `.u @member`.", mention_author=False)
+            await msg.reply("Use `.u` or `.u @member`.", nonce=f"stat:{msg.id}", mention_author=False)
             return
         uid=int(match[1] or match[2])
         try:
             member=msg.guild.get_member(uid) or await msg.guild.fetch_member(uid)
         except discord.NotFound:
-            await msg.reply("That member is no longer in Evoke.",mention_author=False)
+            await msg.reply("That member is no longer in Evoke.",nonce=f"stat:{msg.id}", mention_author=False)
             return
     view,file=await card(msg.guild,member,14)
-    await msg.reply(view=view,file=file,mention_author=False)
+    await msg.reply(view=view,file=file,nonce=f"stat:{msg.id}", mention_author=False)
 
 
 async def interaction(i):
