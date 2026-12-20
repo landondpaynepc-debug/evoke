@@ -26,6 +26,7 @@ from discord import ui
 from discord.ext import tasks
 from moderation import ALIASES as MODERATION_ALIASES, PERMISSION as MODERATION_COMMANDS, handle_command
 import activity_stats
+import giveaways
 import partners
 import voice_rooms
 
@@ -765,6 +766,14 @@ def confirmation():
 
 async def on_interaction(i):
     cid = (i.data or {}).get("custom_id", "")
+    if cid.startswith("gw:") and i.guild_id == GUILD_ID:
+        try:
+            await giveaways.interaction(i, cid, guild_setting("STAFF"))
+        except discord.HTTPException:
+            log.exception("Giveaway interaction failed")
+            send = i.followup.send if i.response.is_done() else i.response.send_message
+            await send("Discord could not complete this giveaway action. Try again shortly.", ephemeral=True)
+        return
     if cid.startswith((SETUP_PREFIX, GLOBALBAN_PREFIX, SERVERS_PREFIX)):
         try:
             if cid.startswith(SERVERS_PREFIX):
@@ -1044,6 +1053,11 @@ async def rotate_banners():
 
 async def on_ready():
     await load_guild_settings()
+    if activity_stats.ready.is_set() and activity_stats.storage.guild.id == GUILD_ID:
+        try:
+            await giveaways.restore(private_storage())
+        except discord.HTTPException:
+            log.exception("Could not restore giveaways")
     if not rotate_banners.is_running():
         rotate_banners.start()
     if not collect_activity.is_running():
@@ -1468,7 +1482,7 @@ def is_text_command(content):
     parts = normalized.split(maxsplit=1)
     if not parts:
         return False
-    if parts[0] in (".say", ".globalban", ".unglobalban"):
+    if parts[0] in ("$giveaway", ".say", ".globalban", ".unglobalban"):
         return True
     if not content.startswith("."):
         return False
@@ -1503,8 +1517,11 @@ async def claim_text_command(message):
 
 async def dispatch_text_command(message):
     name = message.content.strip().lower()
+    if name.split(maxsplit=1)[0] == "$giveaway" and message.guild.id == GUILD_ID:
+        await giveaways.command(message, guild_setting('STAFF'))
+        return
     if name in ('.help', '.cmds', '.commands', '.showcase'):
-        await message.channel.send('**Evoke commands**\n' + ', '.join(sorted(set(PANEL_COMMANDS) - {".partners", ".partnerpanel"})) + '\n.setup, .servers, .addserver, .addsponsor, .raidprotect, .say, .welcome, .modcommands, .globalban, .unglobalban', nonce=f"help:{message.id}")
+        await message.channel.send('**Evoke commands**\n' + ', '.join(sorted(set(PANEL_COMMANDS) - {".partners", ".partnerpanel"})) + '\n$giveaway, .setup, .servers, .addserver, .addsponsor, .raidprotect, .say, .welcome, .modcommands, .globalban, .unglobalban', nonce=f"help:{message.id}")
         return
     if name == '.welcome':
         if trusted_operator(message.guild, message.author.id) or any(r.id == guild_setting('STAFF') for r in message.author.roles):
