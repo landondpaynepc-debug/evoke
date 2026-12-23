@@ -26,8 +26,11 @@ def controls():
                          style=discord.ButtonStyle.primary if primary else discord.ButtonStyle.secondary)
     v = ui.LayoutView(timeout=None)
     v.add_item(ui.Container(ui.MediaGallery(discord.MediaGalleryItem(media=f"attachment://{banner_filename}")),
-        ui.TextDisplay("# Voice Rooms"), ui.TextDisplay(f"Join {lobby.mention} or select **Create VC** to open your private room. "
-            "Use **Invite** to give a member access. Empty rooms close after 30 seconds."),
+        ui.TextDisplay("# Create Your Own Voice Channel"),
+        ui.TextDisplay(f"Click **Create VC** below or join {lobby.mention} to create a private temporary voice channel.\n\n"
+                       "• You own the channel.\n• Invite friends, rename the room, and manage access.\n"
+                       "• The channel automatically deletes after 30 seconds empty.\n\n"
+                       "Keep it clean and respectful. Abuse of the system may result in restrictions."),
         ui.TextDisplay(f"**Rooms:** {len(rooms)}"),
         ui.ActionRow(btn("Create VC","create","➕",True),btn("Invite","invite","👤"),btn("Lock","lock","🔒"),
                      btn("Unlock","unlock","🔓")),
@@ -85,10 +88,10 @@ async def setup(client, guild, store, banner):
         if dest is None or isinstance(dest, discord.CategoryChannel):
             category = dest
             lobby = next((ch for ch in guild.voice_channels if ch.category_id == DEST and
-                          ch.name in ("➕ Create VC", "Create VC")), None)
+                          ch.name in ("➕ Create VC", "Create VC", "➕┃create-your-vc")), None)
             if lobby is None:
                 allow = discord.PermissionOverwrite(view_channel=True, connect=True)
-                lobby = await guild.create_voice_channel("➕ Create VC", category=category, overwrites={
+                lobby = await guild.create_voice_channel("➕┃create-your-vc", category=category, overwrites={
                     guild.default_role: allow, guild.me: discord.PermissionOverwrite(view_channel=True, connect=True, move_members=True)})
         elif isinstance(dest, discord.VoiceChannel):
             lobby, category = dest, dest.category
@@ -109,7 +112,7 @@ async def setup(client, guild, store, banner):
             if ch:
                 empty_timer(ch)
         async for msg in target.history(limit=None):
-            if msg.author.id == guild.me.id and any(getattr(child,"content","")=="# Voice Rooms"
+            if msg.author.id == guild.me.id and any(getattr(child,"content","") in ("# Voice Rooms", "# Create Your Own Voice Channel")
                     for top in msg.components for child in getattr(top,"children",[])):
                 image = banner()
                 banner_filename = image.filename

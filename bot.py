@@ -26,7 +26,6 @@ from discord import ui
 from discord.ext import tasks
 from moderation import ALIASES as MODERATION_ALIASES, PERMISSION as MODERATION_COMMANDS, handle_command
 import activity_stats
-import giveaways
 import partners
 import voice_rooms
 
@@ -92,13 +91,39 @@ REQUESTS = {
 }
 
 
+SITE = "https://evokeesportsllc.netlify.app/"
+ASSET_PACK = "https://drive.google.com/drive/folders/1oH17QZZkOfqHIEzoUJnMW-WXg9tDupE3?usp=sharing"
+POSITIONS = {
+    "trial-moderator": ("Trial Moderator", "Entry level. Little or no moderation experience is required."),
+    "moderator": ("Moderator", "Established experience moderating a community."),
+    "senior-moderator": ("Senior Moderator", "A strong, proven record of Discord moderation."),
+    "administration": ("Administration", "Extensive experience in esports communities or organizations."),
+    "senior-administration": ("Senior Administration", "Verified management experience in esports."),
+    "management": ("Management", "Verified experience in a senior leadership role at an esports organization."),
+}
+BASE_REQUESTS = tuple(REQUESTS)
+for key, (position, _) in POSITIONS.items():
+    REQUESTS[key] = (position + " Application", "🪪", [
+        "Why do you want this position at Evoke?",
+        "What experience or skills would you bring?",
+        "How would you resolve a member dispute?",
+        "Your time zone and weekly availability",
+    ])
+
+
+def staff_selector():
+    return ui.ActionRow(ui.Select(custom_id=guild_prefix() + "staff-position",
+        placeholder="Select a staff position", options=[
+            discord.SelectOption(label=name, value=key) for key, (name, _) in POSITIONS.items()]))
+
+
 def support_menu_paused():
     return datetime.now(CENTRAL_TIME) < SUPPORT_MENU_REOPENS
 
 
 def request_menu():
     options = [discord.SelectOption(label=name, value=key, emoji=emoji)
-               for key, (name, emoji, _) in REQUESTS.items()]
+               for key, (name, emoji, _) in REQUESTS.items() if key in BASE_REQUESTS]
     paused = current_guild.get() == GUILD_ID and support_menu_paused()
     placeholder = "Reopens Dec 2 at noon Central" if paused else "Choose a ticket category"
     return ui.Select(custom_id=guild_prefix() + "choose", placeholder=placeholder, options=options, disabled=paused)
@@ -469,12 +494,16 @@ async def review_dm_action(i, action):
 SOCIALS = "socials"
 SOCIALS_CHANNEL = 1577507657240289481
 GUIDELINES = "guidelines"
-PANEL_TITLES = {SUPPORT: "# Evoke Support", REQUIREMENTS: "# Join Evoke", CAREERS: "# Evoke Careers",
-                SOCIALS: "# Evoke Socials", GUIDELINES: "# Evoke Guidelines"}
+PANEL_TITLES = {SUPPORT: "# Evoke Support", REQUIREMENTS: "# Join Evoke", CAREERS: "# Staff Applications",
+                SOCIALS: "# Evoke Esports — Official Links", GUIDELINES: "# Evoke Guidelines",
+                "merch": "# Official Merchandise", "assets": "# Official Assets",
+                "staffreq": "# Staff Team Requirements"}
 
 
 panel_locations = {}
 PANEL_COMMANDS = {
+    ".merch": "merch", ".merchandise": "merch", ".assets": "assets",
+    ".staffrequirements": "staffreq", ".staffreqs": "staffreq", ".staffapplications": CAREERS,
     ".ticketpanel": SUPPORT, ".applicationpanel": CAREERS, ".careerpanel": CAREERS,
     ".requirementspanel": REQUIREMENTS, ".socialspanel": SOCIALS,
     ".rulespanel": GUIDELINES, ".guidelinespanel": GUIDELINES,
@@ -511,19 +540,20 @@ async def post_panel_command(message):
                 await private_storage().send(f"EVOKE-PANEL {destination} {channel.id}")
                 panel_locations[destination] = channel.id
         else:
-            if channel.id != target_id and destination != SOCIALS:
-                # No configured destination in this guild. Post here without scanning unrelated history.
-                await channel.send(view=public_panel(destination), file=upload(), nonce=f"pn:{message.id}")
-            else:
-                await publish_public_panel(channel, destination, nonce=f"pn:{message.id}")
+            await publish_public_panel(channel, destination, nonce=f"pn:{message.id}")
     return True
 
 
 async def publish_public_panel(channel, destination, *, nonce=None, refresh_only=False):
     view = public_panel(destination)
-    async for existing in channel.history(limit=100 if destination == SOCIALS else None):
-        if existing.author.id == client.user.id and any(PANEL_TITLES[destination] in component_text(c)
-                                                       for c in existing.components):
+    titles = {PANEL_TITLES[destination]}
+    if destination == SOCIALS:
+        titles.add("# Evoke Socials")
+    if destination == CAREERS:
+        titles.add("# Evoke Careers")
+    async for existing in channel.history(limit=100 if nonce or destination == SOCIALS else None):
+        if existing.author.id == client.user.id and any(
+                text in titles for c in existing.components for text in component_text(c)):
             await existing.edit(view=view, attachments=[upload()])
             return existing
     if refresh_only:
@@ -546,10 +576,30 @@ async def setup_directory_panel(kind, channel):
 
 def public_panel(channel):
     support_location = "the Evoke Support panel"
+    if channel == "merch":
+        return panel(PANEL_TITLES[channel], "**Evoke Esports Merchandise**\nRep the organization with official gear.",
+                     f"Shop our latest jersey and merch drops here\n→ {SITE}",
+                     ui.MediaGallery(discord.MediaGalleryItem(media=SITE + "images/jersey-front.webp",
+                                                               description="Official Evoke jersey, front view")),
+                     "More designs and limited drops coming soon.",
+                     ui.ActionRow(ui.Button(label="Shop Evoke", url="https://evoke-esports-shop.fourthwall.com/")))
+    if channel == "assets":
+        return panel(PANEL_TITLES[channel], "**Evoke Esports Brand Assets**\nLooking for official logos, banners, or graphics?",
+                     "Download the official asset pack below. Please use these assets responsibly and only for official or approved content.",
+                     ui.ActionRow(ui.Button(label="Open asset pack", url=ASSET_PACK)))
+    if channel == "staffreq":
+        lines = "\n\n".join(f"**{name}**\n{experience}" for name, experience in reversed(list(POSITIONS.values())))
+        guild = client.get_guild(GUILD_ID)
+        support = guild.get_channel(guild_setting("SUPPORT_PANEL_CHANNEL")) if guild else None
+        target = support.mention if support else "📥┃ticket・support"
+        return panel(PANEL_TITLES[channel], "**Evoke Esports Staff Team**\nWe’re looking for dedicated people to help our community grow.",
+                     lines, "**Important note**\nThese are baseline expectations. We consider your activity, availability, attitude and the quality of your answers alongside your experience.",
+                     f"**Next steps**\n1. Open the ticket panel in {target}.\n2. Select **Staff Application**.\n3. Choose a position whose requirements you reasonably meet.\n4. Answer every question thoroughly and submit your private ticket.")
     if channel == SOCIALS:
-        return panel(PANEL_TITLES[SOCIALS],
-                     "Follow Evoke Esports for team updates, clips, and videos.",
-                     ui.ActionRow(ui.Button(label="X", url="https://x.com/EvokeEsportsLLC"),
+        return panel(PANEL_TITLES[SOCIALS], "Stay connected with everything Evoke.",
+                     ui.ActionRow(ui.Button(label="Website", url=SITE),
+                                  ui.Button(label="Discord", url="https://discord.gg/evokeesports"),
+                                  ui.Button(label="Twitter / X", url="https://x.com/EvokeEsportsLLC"),
                                   ui.Button(label="TikTok", url="https://www.tiktok.com/@myxtjsyrshrzr"),
                                   ui.Button(label="YouTube", url="https://www.youtube.com/@evokeesportsllc")))
     if channel == GUIDELINES:
@@ -574,25 +624,18 @@ def public_panel(channel):
                      "### 7 · Represent Evoke\nSupport your teammates, help others improve, and show good sportsmanship wherever you play. Have fun competing together.",
                      ui.Separator(), f"**Need to report a concern?** Open a private ticket in {support_location} and choose **Reporting**. You can report concerns about members or staff.")
     if channel == CAREERS:
-        return panel("# Evoke Careers", "## Join the Trial Staff team\nHelp members get answers in tickets and keep the Discord welcoming.",
-                     "**What we look for**\n• Active in the Discord\n• Professional and respectful\n• Willing to answer tickets and help members\n• Responsible and trustworthy",
-                     "Anyone can apply. Evoke Systems will DM you four questions about yourself and two staff scenarios.",
-                     ui.ActionRow(button("Apply for Trial Staff", "career:apply", discord.ButtonStyle.primary)))
+        return panel(PANEL_TITLES[CAREERS], "Select the position you would like to apply for.\nRead the **Staff Requirements** channel before applying.", staff_selector())
     if channel == SUPPORT:
         return panel("# Evoke Support", "Choose a category below and fill out its form. Your answers go into a private ticket with Evoke staff.",
                      ui.ActionRow(request_menu()))
-    description = guild_setting("REQUIREMENTS_DESCRIPTION")
-    if description:
-        return panel(PANEL_TITLES[REQUIREMENTS], discord.utils.escape_mentions(description))
-    return panel("# Join Evoke", "## Competitive roster\nInclude **evk** in your username. "
-                 "Find your division by Power Ranking Points (PR).",
-                 "**Team Evoke**  ·  30,000+ PR\n**Evoke Competitive**  ·  10,000+ PR\n"
-                 "**Evoke Semi Pro**  ·  5,000+ PR\n**Academy**  ·  3,000+ PR and consistently high event finishes\n"
-                 "**Grinders**  ·  500–2,999+ PR\n**Future**  ·  0–500 PR",
-                 ui.Separator(), "## Content roster\n**Main Content**  ·  10,000 followers or subscribers\n"
-                 "Include **evk** on your social profiles.",
-                 ui.Separator(), f"## How to apply\nGo to {support_location} and choose **Player Applications** or **Creator Applications**. "
-                 "Submit the form to open your private application ticket.")
+    return panel(PANEL_TITLES[REQUIREMENTS], "## Official rank requirements",
+                 "**Evoke┃Pro** · 25,000+ PR\n"
+                 "**Evoke┃Semi-Pro** · 10,000 – 24,999 PR\n"
+                 "**Evoke┃Future 2.0** · 5,000 – 9,999 PR\n"
+                 "**Evoke┃Academy** · 2,500 – 4,999 PR\n"
+                 "**Evoke┃Future Academy** · 250 – 2,499 PR\n"
+                 "**VOID┃Grinder+** · 0 – 249 PR",
+                 guild_setting("REQUIREMENTS_DESCRIPTION") or "Open a support ticket and select **Player Applications** to apply.")
 
 
 def ticket_panel(owner, role, key, answers):
@@ -766,14 +809,6 @@ def confirmation():
 
 async def on_interaction(i):
     cid = (i.data or {}).get("custom_id", "")
-    if cid.startswith("gw:") and i.guild_id == GUILD_ID:
-        try:
-            await giveaways.interaction(i, cid, guild_setting("STAFF"))
-        except discord.HTTPException:
-            log.exception("Giveaway interaction failed")
-            send = i.followup.send if i.response.is_done() else i.response.send_message
-            await send("Discord could not complete this giveaway action. Try again shortly.", ephemeral=True)
-        return
     if cid.startswith((SETUP_PREFIX, GLOBALBAN_PREFIX, SERVERS_PREFIX)):
         try:
             if cid.startswith(SERVERS_PREFIX):
@@ -831,18 +866,27 @@ async def on_interaction(i):
         await i.response.send_message("The Support Tickets menu reopens at noon Central on December 2.", ephemeral=True)
         return
     staff_menu = (action == "choose" and i.data.get("values") == ["staff"])
-    start_dm = i.guild_id == current_guild.get() and (action == "career:apply" or staff_menu)
+    if i.guild_id == GUILD_ID and (staff_menu or action == "career:apply"):
+        view = ui.LayoutView(timeout=None)
+        view.add_item(ui.Container(ui.TextDisplay("# Staff Applications"),
+            ui.TextDisplay("Select the position you would like to apply for. Read the **Staff Requirements** channel before applying."),
+            staff_selector()))
+        await i.response.send_message(view=view, ephemeral=True)
+        if staff_menu:
+            await i.message.edit(view=public_panel(SUPPORT))
+        return
+    if i.guild_id == GUILD_ID and action == "staff-position":
+        choices = i.data.get("values", [])
+        if len(choices) == 1 and choices[0] in POSITIONS:
+            await i.response.send_modal(request_form(choices[0]))
+        else:
+            await i.response.send_message("Please choose a listed position.", ephemeral=True)
+        return
     in_dm = i.guild_id is None and action.startswith("applydm:")
     in_review = i.guild_id == current_guild.get() and action.startswith("reviewdm:")
-    if start_dm or in_dm or in_review:
+    if in_dm or in_review:
         try:
-            if start_dm:
-                await i.response.defer(ephemeral=True, thinking=True)
-                result = await send_dm_application(i)
-                await i.edit_original_response(content=result)
-                if staff_menu:
-                    await i.message.edit(view=public_panel(SUPPORT))
-            elif in_dm:
+            if in_dm:
                 await dm_application_action(i, action)
             else:
                 await review_dm_action(i, action)
@@ -1053,11 +1097,6 @@ async def rotate_banners():
 
 async def on_ready():
     await load_guild_settings()
-    if activity_stats.ready.is_set() and activity_stats.storage.guild.id == GUILD_ID:
-        try:
-            await giveaways.restore(private_storage())
-        except discord.HTTPException:
-            log.exception("Could not restore giveaways")
     if not rotate_banners.is_running():
         rotate_banners.start()
     if not collect_activity.is_running():
@@ -1144,7 +1183,8 @@ async def on_ready():
                     log.warning("Evoke %s destination %s unavailable", name, channel_id)
             if guild.get_channel(guild_setting('PARTNER_CHANNEL')):
                 panel_locations["partners"] = guild_setting('PARTNER_CHANNEL')
-            panel_locations["voice"] = guild_setting('VOICE_PANEL_CHANNEL')
+            if guild.get_channel(guild_setting("VOICE_PANEL_CHANNEL")):
+                panel_locations["voice"] = guild_setting("VOICE_PANEL_CHANNEL")
             for kind, channel_id in panel_locations.items():
                 channel = guild.get_channel(channel_id)
                 if channel:
@@ -1171,16 +1211,18 @@ async def on_ready():
 
 
 def welcome_panel(member, count):
-    view = ui.LayoutView(timeout=None)
-    count_label = f"Members: {count:,}" if count is not None else "Members"
-    buttons = [ui.Button(label=count_label, disabled=True, custom_id="evoke:member-count")]
-    rules_id = guild_setting("RULES_CHANNEL")
-    if rules_id:
-        buttons.append(ui.Button(label="Server Rules", emoji="📋",
-                                 url=f"https://discord.com/channels/{member.guild.id}/{rules_id}"))
-    view.add_item(ui.Container(ui.TextDisplay(f"Welcome {member.mention} to **{member.guild.name}**!"),
-                               ui.ActionRow(*buttons)))
-    return view
+    buttons = [ui.Button(label="Website", url=SITE)]
+    rules = member.guild.get_channel(guild_setting("RULES_CHANNEL"))
+    if rules:
+        buttons.append(ui.Button(label="Server Rules", url=rules.jump_url))
+    if count is not None:
+        buttons.append(ui.Button(label=f"Members: {count:,}", disabled=True, custom_id="evoke:member-count"))
+    return panel("# Welcome to Evoke Esports",
+                 f"Welcome {member.mention} to **Evoke Esports** — Built to Be Different.",
+                 "We’re an organization focused on competition, development, and community. Whether you’re here to compete, improve, or just hang out, you’re in the right place.",
+                 "**Get Started**\n• Read the rules & info channels\n• Grab your roles\n• Check out our teams & requirements\n• Join the conversation",
+                 f"We’re glad you’re here. Let’s build something different together.\n\n{SITE}",
+                 ui.ActionRow(*buttons))
 
 
 async def greet(member, count):
@@ -1192,7 +1234,7 @@ async def greet(member, count):
         return
     joined = member.joined_at.isoformat() if member.joined_at else "recent"
     nonce = hashlib.blake2s(f"welcome/{member.guild.id}/{member.id}/{joined}".encode(), digest_size=12).hexdigest()
-    await channel.send(view=welcome_panel(member, count), nonce=nonce,
+    await channel.send(view=welcome_panel(member, count), file=upload(), nonce=nonce,
                        allowed_mentions=discord.AllowedMentions(users=[member], roles=False, everyone=False))
 
 
@@ -1482,7 +1524,7 @@ def is_text_command(content):
     parts = normalized.split(maxsplit=1)
     if not parts:
         return False
-    if parts[0] in ("$giveaway", ".say", ".globalban", ".unglobalban"):
+    if parts[0] in (".say", ".globalban", ".unglobalban"):
         return True
     if not content.startswith("."):
         return False
@@ -1517,15 +1559,12 @@ async def claim_text_command(message):
 
 async def dispatch_text_command(message):
     name = message.content.strip().lower()
-    if name.split(maxsplit=1)[0] == "$giveaway" and message.guild.id == GUILD_ID:
-        await giveaways.command(message, guild_setting('STAFF'))
-        return
     if name in ('.help', '.cmds', '.commands', '.showcase'):
-        await message.channel.send('**Evoke commands**\n' + ', '.join(sorted(set(PANEL_COMMANDS) - {".partners", ".partnerpanel"})) + '\n$giveaway, .setup, .servers, .addserver, .addsponsor, .raidprotect, .say, .welcome, .modcommands, .globalban, .unglobalban', nonce=f"help:{message.id}")
+        await message.channel.send('**Evoke commands**\n' + ', '.join(sorted(set(PANEL_COMMANDS) - {".partners", ".partnerpanel"})) + '\n.setup, .servers, .addserver, .addsponsor, .raidprotect, .say, .welcome, .modcommands, .globalban, .unglobalban', nonce=f"help:{message.id}")
         return
     if name == '.welcome':
         if trusted_operator(message.guild, message.author.id) or any(r.id == guild_setting('STAFF') for r in message.author.roles):
-            await message.channel.send(view=welcome_panel(message.author, message.guild.member_count), nonce=f"wc:{message.id}")
+            await message.channel.send(view=welcome_panel(message.author, message.guild.member_count), file=upload(), nonce=f"wc:{message.id}")
         else:
             await message.reply('Staff only.', mention_author=False)
         return
