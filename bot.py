@@ -111,8 +111,12 @@ for key, (position, _) in POSITIONS.items():
     ])
 
 
+# Earlier workers ignore these component IDs during a rolling deployment.
+TICKET_INPUT = "evoke-intake:v3:"
+
+
 def staff_selector():
-    return ui.ActionRow(ui.Select(custom_id=guild_prefix() + "staff-position",
+    return ui.ActionRow(ui.Select(custom_id=TICKET_INPUT + "staff-position",
         placeholder="Select a staff position", options=[
             discord.SelectOption(label=name, value=key) for key, (name, _) in POSITIONS.items()]))
 
@@ -126,12 +130,12 @@ def request_menu():
                for key, (name, emoji, _) in REQUESTS.items() if key in BASE_REQUESTS]
     paused = current_guild.get() == GUILD_ID and support_menu_paused()
     placeholder = "Reopens Dec 2 at noon Central" if paused else "Choose a ticket category"
-    return ui.Select(custom_id=guild_prefix() + "choose", placeholder=placeholder, options=options, disabled=paused)
+    return ui.Select(custom_id=TICKET_INPUT + "choose", placeholder=placeholder, options=options, disabled=paused)
 
 
 def request_form(key):
     name, _, fields = REQUESTS[key]
-    modal = ui.Modal(title=name, custom_id=guild_prefix() + "form:" + key)
+    modal = ui.Modal(title=name, custom_id=TICKET_INPUT + "form:" + key)
     for n, label in enumerate(fields):
         entry = ui.TextInput(custom_id=f"answer-{n}", style=discord.TextStyle.paragraph,
                              max_length=600, required=not label.endswith("(optional)"))
@@ -811,7 +815,13 @@ def confirmation():
 
 async def submit_ticket(i, key):
     # Acknowledge before creating a channel. Retry only the private status edit.
-    await i.response.defer(ephemeral=True, thinking=True)
+    try:
+        await i.response.send_message("Request received. I’ll link your private ticket here.", ephemeral=True)
+    except discord.HTTPException as error:
+        if error.code in (40060, 10062):
+            log.warning("Ticket interaction %s already handled or expired (%s)", i.id, error.code)
+            return
+        raise
     try:
         result = await open_ticket(i, key)
     except Exception as error:
@@ -823,6 +833,7 @@ async def submit_ticket(i, key):
     for attempt in range(3):
         try:
             await i.edit_original_response(content=result)
+            log.info("Ticket request %s status delivered", i.id)
             return
         except discord.HTTPException as error:
             if error.status != 429 or attempt == 2:
@@ -884,9 +895,12 @@ async def on_interaction(i):
                 await i.followup.send("Closure could not finish. Check transcript and channel permissions.", ephemeral=True)
             return
         return
-    if not cid.startswith(guild_prefix()):
+    if cid.startswith(TICKET_INPUT) and i.guild_id == GUILD_ID:
+        action = cid[len(TICKET_INPUT):]
+    elif cid.startswith(guild_prefix()):
+        action = cid[len(guild_prefix()):]
+    else:
         return
-    action = cid[len(guild_prefix()):]
     if i.guild_id == GUILD_ID and action == "choose" and support_menu_paused():
         await i.response.send_message("The Support Tickets menu reopens at noon Central on December 2.", ephemeral=True)
         return
@@ -928,7 +942,7 @@ async def on_interaction(i):
             return
         await i.response.send_modal(career_form(second=True))
         return
-    if cid == guild_prefix() + "choose":
+    if action == "choose":
         choices = i.data.get("values", [])
         if choices and choices[0] in REQUESTS:
             await i.response.send_modal(request_form(choices[0]))
