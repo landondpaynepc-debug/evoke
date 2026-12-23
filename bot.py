@@ -30,7 +30,7 @@ import partners
 import voice_rooms
 
 GUILD_ID = 1580430209990004758
-TICKET_CATEGORY = 1577507649090748558
+TICKET_CATEGORY = 1585173771021713418
 STAFF = 1582937862939218091
 FORMER_STAFF = 1575213997555327067
 WELCOME = 1582599132458262534
@@ -2093,6 +2093,10 @@ async def load_guild_settings():
             _, guild_id, payload = msg.content.split(" ", 2)
             if guild_id.isdecimal() and int(guild_id) in EVOKE_GUILDS:
                 guild_overrides[int(guild_id)] = {**guild_overrides.get(int(guild_id), {}), **json.loads(payload)}
+        # Retire the previous saved category while preserving future .setup selections.
+        config = guild_overrides.get(GUILD_ID, {})
+        if config.get("TICKET_CATEGORY") in (1583982350226694334, 1577507649090748558):
+            config["TICKET_CATEGORY"] = TICKET_CATEGORY
         settings_loaded = True
 
 
