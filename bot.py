@@ -86,9 +86,8 @@ REQUESTS = {
     "player": ("Player Applications", "🎮", ["Epic username and tracker link", "Target roster and current PR", "Best recent tournament results"]),
     "creator": ("Creator Applications", "📸", ["Main channel or social profile link", "Follower count and typical views", "What content would you make for Evoke?"]),
     "business": ("Business Inquiries", "💼", ["Name and organization", "What are you proposing?", "Preferred timeline or contact method"]),
-    "report": ("Reporting", "❗", ["Who or what are you reporting?", "What happened and when?", "Evidence links (optional)"]),
     "design": ("Designer Application", "🎨", ["Design specialty", "Portfolio or work samples", "Experience and weekly availability"]),
-    "staff": ("Staff Application", "🪪", ["Which staff position interests you?", "Describe your relevant experience", "Time zone and availability"]),
+    "staff": ("Staff Application", "🪪", ["What rank are you applying for?", "Why do you wanna work here @ Evoke Esports?"]),
     "creative": ("Creative Application", "🎬", ["Creative specialty", "Reel, portfolio, or sample projects", "Pitch a project you would make for Evoke"]),
 }
 
@@ -596,7 +595,7 @@ def public_panel(channel):
         target = support.mention if support else "📥┃ticket・support"
         return panel(PANEL_TITLES[channel], "**Evoke Esports Staff Team**\nWe’re looking for dedicated people to help our community grow.",
                      lines, "**Important note**\nThese are baseline expectations. We consider your activity, availability, attitude and the quality of your answers alongside your experience.",
-                     f"**Next steps**\n1. Open the ticket panel in {target}.\n2. Select **Staff Application**.\n3. Choose a position whose requirements you reasonably meet.\n4. Answer every question thoroughly and submit your private ticket.")
+                     f"**Next steps**\n1. Open the ticket panel in {target}.\n2. Select **Staff Application**.\n3. Enter the rank you’re applying for.\n4. Explain why you want to work at Evoke and submit your private ticket.")
     if channel == SOCIALS:
         return panel(PANEL_TITLES[SOCIALS], "Stay connected with everything Evoke.",
                      ui.ActionRow(ui.Button(label="Website", url=SITE),
@@ -624,7 +623,7 @@ def public_panel(channel):
                      "### 6 · Moderation\nFollow directions from staff and team leaders, and respect warnings and moderation decisions. "
                      "Violations can lead to a warning, loss of roles, or removal from the server. Serious or repeated violations may result in a permanent ban.",
                      "### 7 · Represent Evoke\nSupport your teammates, help others improve, and show good sportsmanship wherever you play. Have fun competing together.",
-                     ui.Separator(), f"**Need to report a concern?** Open a private ticket in {support_location} and choose **Reporting**. You can report concerns about members or staff.")
+                     ui.Separator(), f"**Need to report a concern?** Open a private ticket in {support_location} and choose **General Support**. You can report concerns about members or staff.")
     if channel == CAREERS:
         return panel(PANEL_TITLES[CAREERS], "Select the position you would like to apply for.\nRead the **Staff Requirements** channel before applying.", staff_selector())
     if channel == SUPPORT:
@@ -868,15 +867,12 @@ async def on_interaction(i):
     if i.guild_id == GUILD_ID and action == "choose" and support_menu_paused():
         await i.response.send_message("The Support Tickets menu reopens at noon Central on December 2.", ephemeral=True)
         return
-    staff_menu = (action == "choose" and i.data.get("values") == ["staff"])
-    if i.guild_id == GUILD_ID and (staff_menu or action == "career:apply"):
+    if i.guild_id == GUILD_ID and action == "career:apply":
         view = ui.LayoutView(timeout=None)
         view.add_item(ui.Container(ui.TextDisplay("# Staff Applications"),
             ui.TextDisplay("Select the position you would like to apply for. Read the **Staff Requirements** channel before applying."),
             staff_selector()))
         await i.response.send_message(view=view, ephemeral=True)
-        if staff_menu:
-            await i.message.edit(view=public_panel(SUPPORT))
         return
     if i.guild_id == GUILD_ID and action == "staff-position":
         choices = i.data.get("values", [])
