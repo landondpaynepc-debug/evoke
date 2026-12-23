@@ -31,7 +31,6 @@ import voice_rooms
 
 GUILD_ID = 1580430209990004758
 TICKET_CATEGORY = 1585173771021713418
-STAFF_APPLICATION_CATEGORY = 1585174490147717232
 STAFF = 1582937862939218091
 FORMER_STAFF = 1575213997555327067
 WELCOME = 1582599132458262534
@@ -665,7 +664,7 @@ def upload():
 
 
 async def open_ticket(i, key=None):
-    category_id = STAFF_APPLICATION_CATEGORY if key in POSITIONS or key == "staff" else guild_setting("TICKET_CATEGORY")
+    category_id = guild_setting("TICKET_CATEGORY")
     category = i.guild.get_channel(category_id)
     if not isinstance(category, discord.CategoryChannel):
         return "The configured ticket category is unavailable. Please let Evoke staff know."
@@ -679,9 +678,9 @@ async def open_ticket(i, key=None):
     async with ticket_lock:
         try:
             channels = await i.guild.fetch_channels()
-        except discord.InvalidData:
-            # A newer Discord channel type can prevent the REST list from decoding.
-            # The gateway cache still contains the guild's supported text channels.
+        except (discord.InvalidData, discord.HTTPException):
+            # Use gateway state if Discord cannot return the channel list.
+            log.warning("Using cached channels for ticket duplicate check")
             channels = i.guild.text_channels
         for channel in channels:
             data = ticket_data(channel)
@@ -702,6 +701,7 @@ async def open_ticket(i, key=None):
         except discord.HTTPException:
             await channel.delete(reason="Ticket panel failed to publish")
             raise
+        log.info("Opened %s ticket %s in category %s", key, channel.id, category.id)
         return f"Your ticket is ready in {channel.mention}."
 
 
@@ -809,6 +809,29 @@ def confirmation():
     return panel("## Close ticket?", "Confirming saves a transcript for staff and permanently deletes this channel.", ui.ActionRow(button("Delete ticket", "delete", discord.ButtonStyle.danger)))
 
 
+async def submit_ticket(i, key):
+    # Acknowledge before creating a channel. Retry only the private status edit.
+    await i.response.defer(ephemeral=True, thinking=True)
+    try:
+        result = await open_ticket(i, key)
+    except Exception as error:
+        log.exception("Ticket submission failed in %s", i.channel_id)
+        if isinstance(error, discord.HTTPException) and error.status == 429:
+            result = "Discord is rate limiting tickets. Please wait a minute and try again."
+        else:
+            result = "Could not open the ticket. Ask staff to check channel permissions and logs."
+    for attempt in range(3):
+        try:
+            await i.edit_original_response(content=result)
+            return
+        except discord.HTTPException as error:
+            if error.status != 429 or attempt == 2:
+                log.warning("Ticket status edit failed, HTTP %s", error.status)
+                return
+            delay = error.response.headers.get("Retry-After", "")
+            await asyncio.sleep(max(5 * (attempt + 1), float(delay) if delay.replace(".", "", 1).isdigit() else 0))
+
+
 async def on_interaction(i):
     cid = (i.data or {}).get("custom_id", "")
     if cid.startswith((SETUP_PREFIX, GLOBALBAN_PREFIX, SERVERS_PREFIX)):
@@ -912,16 +935,16 @@ async def on_interaction(i):
             # Re-render the shared menu with no default selection.
             await i.message.edit(view=public_panel(SUPPORT))
         return
+    if action.startswith("form:") and action[5:] in REQUESTS and i.type == discord.InteractionType.modal_submit:
+        return await submit_ticket(i, action[5:])
+    if action == "open":
+        return await submit_ticket(i, None)
     await i.response.defer(ephemeral=True, thinking=True)
     try:
         action = cid[len(guild_prefix()):]
         if action.startswith("career:"):
             async with application_lock:
                 result = await career_action(i, action.split(":", 1)[1])
-        elif action.startswith("form:") and action[5:] in REQUESTS and i.type == discord.InteractionType.modal_submit:
-            result = await open_ticket(i, action[5:])
-        elif action == "open":
-            result = await open_ticket(i)
         else:
             result = await manage_ticket(i, action)
         if result:
@@ -1105,10 +1128,6 @@ async def on_ready():
     async with publish_lock:
         guild = client.get_guild(current_guild.get())
         if guild and guild.me:
-            applications = guild.get_channel(STAFF_APPLICATION_CATEGORY)
-            log.info("Staff application ticket category %s available=%s manage_channels=%s",
-                     STAFF_APPLICATION_CATEGORY, isinstance(applications, discord.CategoryChannel),
-                     bool(applications and applications.permissions_for(guild.me).manage_channels))
             category = guild.get_channel(guild_setting('TICKET_CATEGORY'))
             log.info("Ticket category %s available=%s manage_channels=%s", guild_setting('TICKET_CATEGORY'),
                      isinstance(category, discord.CategoryChannel),
