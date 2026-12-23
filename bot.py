@@ -31,6 +31,7 @@ import voice_rooms
 
 GUILD_ID = 1580430209990004758
 TICKET_CATEGORY = 1585173771021713418
+STAFF_APPLICATION_CATEGORY = 1585174490147717232
 STAFF = 1582937862939218091
 FORMER_STAFF = 1575213997555327067
 WELCOME = 1582599132458262534
@@ -664,7 +665,8 @@ def upload():
 
 
 async def open_ticket(i, key=None):
-    category = i.guild.get_channel(guild_setting('TICKET_CATEGORY'))
+    category_id = STAFF_APPLICATION_CATEGORY if key in POSITIONS or key == "staff" else guild_setting("TICKET_CATEGORY")
+    category = i.guild.get_channel(category_id)
     if not isinstance(category, discord.CategoryChannel):
         return "The configured ticket category is unavailable. Please let Evoke staff know."
     transcripts = i.guild.get_channel(guild_setting("TRANSCRIPTS_CHANNEL"))
@@ -1106,6 +1108,10 @@ async def on_ready():
     async with publish_lock:
         guild = client.get_guild(current_guild.get())
         if guild and guild.me:
+            applications = guild.get_channel(STAFF_APPLICATION_CATEGORY)
+            log.info("Staff application ticket category %s available=%s manage_channels=%s",
+                     STAFF_APPLICATION_CATEGORY, isinstance(applications, discord.CategoryChannel),
+                     bool(applications and applications.permissions_for(guild.me).manage_channels))
             category = guild.get_channel(guild_setting('TICKET_CATEGORY'))
             log.info("Ticket category %s available=%s manage_channels=%s", guild_setting('TICKET_CATEGORY'),
                      isinstance(category, discord.CategoryChannel),
