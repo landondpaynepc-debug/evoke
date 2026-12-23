@@ -71,9 +71,10 @@ def button(label, action, style=discord.ButtonStyle.secondary):
     return ui.Button(label=label, custom_id=prefix + action, style=style)
 
 
-def panel(*items):
+def panel(*items, banner=None):
+    banner = banner or active_banner
     gallery = ui.MediaGallery(discord.MediaGalleryItem(
-        media=f"attachment://{active_banner.name}", description="Evoke Esports banner"))
+        media=f"attachment://{banner.name}", description="Evoke Esports banner"))
     view = ui.LayoutView(timeout=None)
     view.add_item(ui.Container(gallery, *(ui.TextDisplay(item) if isinstance(item, str)
                                          else item for item in items)))
@@ -1216,7 +1217,14 @@ async def on_ready():
     log.info("Connected as %s", client.user)
 
 
-def welcome_panel(member, count):
+def welcome_payload(member, count):
+    # Snapshot once so a midnight change cannot mismatch the attachment and gallery.
+    banner = scheduled_banner(datetime.now(CENTRAL_TIME).date())
+    return dict(view=welcome_panel(member, count, banner=banner),
+                file=discord.File(banner, filename=banner.name))
+
+
+def welcome_panel(member, count, *, banner=None):
     buttons = [ui.Button(label="Website", url=SITE)]
     rules = member.guild.get_channel(guild_setting("RULES_CHANNEL"))
     if rules:
@@ -1228,7 +1236,7 @@ def welcome_panel(member, count):
                  "We’re an organization focused on competition, development, and community. Whether you’re here to compete, improve, or just hang out, you’re in the right place.",
                  "**Get Started**\n• Read the rules & info channels\n• Grab your roles\n• Check out our teams & requirements\n• Join the conversation",
                  f"We’re glad you’re here. Let’s build something different together.\n\n{SITE}",
-                 ui.ActionRow(*buttons))
+                 ui.ActionRow(*buttons), banner=banner)
 
 
 async def greet(member, count):
@@ -1240,7 +1248,7 @@ async def greet(member, count):
         return
     joined = member.joined_at.isoformat() if member.joined_at else "recent"
     nonce = hashlib.blake2s(f"welcome/{member.guild.id}/{member.id}/{joined}".encode(), digest_size=12).hexdigest()
-    await channel.send(view=welcome_panel(member, count), file=upload(), nonce=nonce,
+    await channel.send(**welcome_payload(member, count), nonce=nonce,
                        allowed_mentions=discord.AllowedMentions(users=[member], roles=False, everyone=False))
 
 
@@ -1570,7 +1578,7 @@ async def dispatch_text_command(message):
         return
     if name == '.welcome':
         if trusted_operator(message.guild, message.author.id) or any(r.id == guild_setting('STAFF') for r in message.author.roles):
-            await message.channel.send(view=welcome_panel(message.author, message.guild.member_count), file=upload(), nonce=f"wc:{message.id}")
+            await message.channel.send(**welcome_payload(message.author, message.guild.member_count), nonce=f"wc:{message.id}")
         else:
             await message.reply('Staff only.', mention_author=False)
         return
